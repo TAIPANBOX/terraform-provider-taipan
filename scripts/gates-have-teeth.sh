@@ -177,7 +177,11 @@ run_case "deps-tight: an undeclared direct dependency" fail \
 # The reverse: the allow-list describing a repo that no longer exists.
 run_case "deps-tight: a declared dependency gone from go.mod" fail \
 	'./scripts/deps-tight.sh' \
-	"$(py 'edit("go.mod", "\tgithub.com/hashicorp/terraform-plugin-log v0.10.0\n", "")')" \
+	"$(py 'import re
+s = open("go.mod").read()
+m = re.search(r"\tgithub\.com/hashicorp/terraform-plugin-log v[^\n]*\n", s)
+assert m, "pattern not found in go.mod"
+open("go.mod", "w").write(s.replace(m.group(0), "", 1))')" \
 	"is gone from go.mod"
 
 # invariant 6: docs are generated, never hand-edited. A hand edit survives
