@@ -2,7 +2,7 @@
 
 ## Unreleased, since v0.2.0
 
-Twenty-six commits on `main` after the v0.2.0 tag (2026-09-13). Nothing here is
+Thirty-six commits on `main` after the v0.2.0 tag (2026-09-13, counted 2026-12-19). Nothing here is
 tagged or published yet: the Terraform Registry still serves v0.2.0, and a tag
 waits for the owner (CLAUDE.md, the working loop). No resource schema changed,
 so a configuration written for v0.2.0 plans the same way.
@@ -20,15 +20,15 @@ so a configuration written for v0.2.0 plans the same way.
 
 ### Security
 
-- **Go toolchain 1.27.4**, by way of 1.27.2 (#50), 1.27.3 for GO-2026-6809 in
-  `crypto/x509` (#60) and 1.27.4 for GO-2026-6859 (#65).
+- **Go toolchain 1.27.5** (`go.mod`), by way of 1.27.2 (#50), 1.27.3 for GO-2026-6809 in
+  `crypto/x509` (#60), 1.27.4 for GO-2026-6859 (#65) and the dependency refresh of 2026-12-09 (#74).
 - **`google.golang.org/grpc` v1.83.2** (indirect): govulncheck reported
   GO-2026-6348 and GO-2026-6061/6443 as reachable on v1.82.1, and reports none
   after the move (#44).
-- **agent-stack-go v2.0.3**, through v1.0.1 (an RSA modulus bounded in
+- **agent-stack-go v2.1.0**, through v1.0.1 (an RSA modulus bounded in
   delegation's key parsing, a path this provider does not reach), v1.0.2,
   v1.1.0, v1.3.0, the v2 module (#58) and the Go rebuilds v2.0.1 to v2.0.3
-  (#44, #45, #47, #56, #58, #59, #62, #66). Nothing on the provider's wire moved.
+  (#44, #45, #47, #56, #58, #59, #62, #66) and v2.1.0 (#77). Nothing on the provider's wire moved.
 - **The estate secret scan** runs on every pull request and push to `main` (#51).
 
 ### Documentation and gates
