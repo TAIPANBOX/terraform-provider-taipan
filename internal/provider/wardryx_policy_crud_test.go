@@ -3,9 +3,15 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"net/http"
+	"net/http/httptest"
+	"reflect"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -58,7 +64,7 @@ func TestWardryxPolicyApplySendsThePlanAndStoresTheServerRecord(t *testing.T) {
 				st = resp.State
 			} else {
 				prior := fullPolicyModel(t)
-				prior.UpdatedAt = types.StringValue("2026-01-01T00:00:00Z")
+				prior.UpdatedAt = types.StringValue("2026-11-26T10:00:00Z")
 				resp := resource.UpdateResponse{State: stateOf(t, s, &prior)}
 				r.Update(ctx, resource.UpdateRequest{Plan: plan, State: resp.State}, &resp)
 				if resp.Diagnostics.HasError() {
@@ -298,9 +304,12 @@ func TestWardryxPolicyRejectsUndecodablePlanAndState(t *testing.T) {
 	r.Read(ctx, resource.ReadRequest{State: wrongState}, &rd)
 	d := resource.DeleteResponse{State: wrongState}
 	r.Delete(ctx, resource.DeleteRequest{State: wrongState}, &d)
+	u := resource.UpdateResponse{State: wrongState}
+	r.Update(ctx, resource.UpdateRequest{Plan: wrongPlan, State: wrongState}, &u)
 
 	for name, failed := range map[string]bool{
 		"Create": c.Diagnostics.HasError(), "Read": rd.Diagnostics.HasError(), "Delete": d.Diagnostics.HasError(),
+		"Update": u.Diagnostics.HasError(),
 	} {
 		if !failed {
 			t.Errorf("%s decoded a value of the wrong shape without error", name)
@@ -329,8 +338,11 @@ func TestWardryxPolicyApplyStopsWhenTheStoredPolicyCannotBeRead(t *testing.T) {
 			s := resourceSchema(t, r)
 			planned := fullPolicyModel(t)
 			planned.UpdatedAt = types.StringUnknown()
-			resp := resource.UpdateResponse{State: nullState(s)}
-			r.Update(context.Background(), resource.UpdateRequest{Plan: planOf(t, s, &planned)}, &resp)
+			prior := planned
+			prior.UpdatedAt = types.StringValue("t")
+			st := stateOf(t, s, &prior)
+			resp := resource.UpdateResponse{State: st}
+			r.Update(context.Background(), resource.UpdateRequest{Plan: planOf(t, s, &planned), State: st}, &resp)
 			if !resp.Diagnostics.HasError() {
 				t.Fatal("no error")
 			}
@@ -341,19 +353,236 @@ func TestWardryxPolicyApplyStopsWhenTheStoredPolicyCannotBeRead(t *testing.T) {
 	}
 }
 
-// TestWardryxPolicyCreateOverAnIdenticalShapeGoesAhead: a stored policy that
-// holds nothing the write would remove or change loses nothing by it.
-func TestWardryxPolicyCreateOverAnIdenticalShapeGoesAhead(t *testing.T) {
-	fb := newFakeBackend(t, func(*http.Request) (int, string) {
-		return http.StatusOK, `{"id":"acct-policy","target":"agent://finance.local/*","deny_above_usd":25,"max_steps":10,"deny_tool":["shell_exec","file_write"],"updated_at":"t"}`
+// storedIdentical is fullPolicyModel as Wardryx would store it: every field,
+// with the same value.
+const storedIdentical = `{"id":"acct-policy","name":"no shell for finance agents","target":"agent://finance.local/*",` +
+	`"org":"acme","deny_tool":["shell_exec","file_write"],"allow_tool":["read"],"allow_models":["claude-*"],` +
+	`"allow_domains":["api.example.com"],"require_human_above_usd":5,"deny_above_usd":25,"max_steps":10,` +
+	`"deny_if_unattested":true,"require_identity_source":["agent-token"],"deny_if_chain_unproven":true,` +
+	`"max_chain_depth":3,"require_root_principal":"user://acme/*",` +
+	`"hold_if_signal":{"name":"action.risk_class","values":["destructive"],"min_probability":0,"when_absent":"hold"},` +
+	`"grant_tool":["search"],"updated_at":"t"}`
+
+// TestCreateAdoptsOnlyAnIdenticalPolicy: create over an existing policy goes
+// ahead when the write would change nothing, and in no other case. A field the
+// configuration adds is a change too: a stored policy with no org governs every
+// org, and naming one narrows it.
+func TestCreateAdoptsOnlyAnIdenticalPolicy(t *testing.T) {
+	without := func(field string) string {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(storedIdentical), &m); err != nil {
+			t.Fatal(err)
+		}
+		delete(m, field)
+		b, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	cases := []struct {
+		name, stored, refusedFor string
+	}{
+		{"identical", storedIdentical, ""},
+		{"configuration adds an org", without("org"), "org"},
+		{"configuration adds a grant", without("grant_tool"), "grant_tool"},
+		{"configuration adds a threshold of zero", without("deny_above_usd"), "deny_above_usd"},
+		{"configuration adds a rule", without("hold_if_signal"), "hold_if_signal"},
+		{"configuration leaves a stored field out", strings.Replace(storedIdentical, `"id":`, `"deny_if_brand_new":true,"id":`, 1), "deny_if_brand_new"},
+		{"configuration changes a value", strings.Replace(storedIdentical, `"max_steps":10`, `"max_steps":9`, 1), "max_steps"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fb := newFakeBackend(t, func(*http.Request) (int, string) { return http.StatusOK, tc.stored })
+			r := &wardryxPolicyResource{client: newTestWardryxClient(fb.URL)}
+			s := resourceSchema(t, r)
+			planned := fullPolicyModel(t)
+			planned.UpdatedAt = types.StringUnknown()
+			resp := resource.CreateResponse{State: nullState(s)}
+			r.Create(context.Background(), resource.CreateRequest{Plan: planOf(t, s, &planned)}, &resp)
+
+			put := false
+			for _, q := range fb.requests {
+				put = put || q.Method == http.MethodPut
+			}
+			if tc.refusedFor == "" {
+				if resp.Diagnostics.HasError() || !put {
+					t.Fatalf("an identical policy was not adopted: %v, put %v", resp.Diagnostics, put)
+				}
+				return
+			}
+			said := ""
+			for _, d := range resp.Diagnostics.Errors() {
+				said += d.Detail()
+			}
+			if put || !strings.Contains(said, tc.refusedFor) {
+				t.Errorf("put = %v, refusal = %q, want a refusal naming %s", put, said, tc.refusedFor)
+			}
+		})
+	}
+}
+
+// updateFrom runs Update from prior state against a stored policy, and returns
+// whether a PUT was sent and what the errors said.
+func updateFrom(t *testing.T, stored string, prior resource.ReadResponse) (bool, string) {
+	t.Helper()
+	fb := newFakeBackend(t, func(r *http.Request) (int, string) {
+		if r.Method == http.MethodGet {
+			return http.StatusOK, stored
+		}
+		return http.StatusOK, `{"id":"p","target":"agent://x/*","updated_at":"t2"}`
 	})
 	r := &wardryxPolicyResource{client: newTestWardryxClient(fb.URL)}
-	s := resourceSchema(t, r)
-	planned := fullPolicyModel(t)
-	planned.UpdatedAt = types.StringUnknown()
-	resp := resource.CreateResponse{State: nullState(s)}
-	r.Create(context.Background(), resource.CreateRequest{Plan: planOf(t, s, &planned)}, &resp)
-	if resp.Diagnostics.HasError() {
-		t.Fatalf("Create: %v", resp.Diagnostics)
+	resp := resource.UpdateResponse{State: prior.State}
+	r.Update(context.Background(), resource.UpdateRequest{Plan: planOfState(prior.State), State: prior.State}, &resp)
+	put := false
+	for _, q := range fb.requests {
+		put = put || q.Method == http.MethodPut
+	}
+	said := ""
+	for _, d := range resp.Diagnostics.Errors() {
+		said += d.Detail()
+	}
+	return put, said
+}
+
+func TestUpdateRefusesAPolicyWrittenSinceThePlan(t *testing.T) {
+	prior := policyStateWith(t, &wardryxPolicyResource{}, map[string]any{
+		"id": "p", "target": "agent://x/*", "updated_at": "t1", "allow_tool": []string{},
+	})
+	put, said := updateFrom(t, `{"id":"p","target":"agent://x/*","allow_tool":["read"],"updated_at":"t2"}`, prior)
+	if put || !strings.Contains(said, "new plan") {
+		t.Errorf("put = %v, said %q: a rule written after the plan was replaced unseen", put, said)
+	}
+	put, said = updateFrom(t, `{"id":"p","target":"agent://x/*","updated_at":"t1"}`, prior)
+	if !put || said != "" {
+		t.Errorf("an unchanged policy was not written: put = %v, %q", put, said)
+	}
+}
+
+// State written by 0.2.x holds none of the newer attributes. Without a
+// refresh, the write may go ahead only if Wardryx holds none of them either.
+func TestUpdateFromStateOfAnEarlierVersion(t *testing.T) {
+	for _, updatedAt := range []any{"t1", nil} {
+		set := map[string]any{"id": "p", "target": "agent://x/*", "require_human_above_usd": 0.0}
+		if updatedAt != nil {
+			set["updated_at"] = updatedAt
+		}
+		prior := policyStateWith(t, &wardryxPolicyResource{}, set)
+
+		put, said := updateFrom(t, `{"id":"p","target":"agent://x/*","updated_at":"t1"}`, prior)
+		if !put || said != "" {
+			t.Errorf("updated_at %v: state of an earlier version did not apply: put = %v, %q", updatedAt, put, said)
+		}
+		put, said = updateFrom(t, `{"id":"p","target":"agent://x/*","org":"acme","allow_tool":["read"],"updated_at":"t1"}`, prior)
+		if put || !strings.Contains(said, "allow_tool") || !strings.Contains(said, "org") {
+			t.Errorf("updated_at %v: put = %v, said %q: fields the old state never held were removed", updatedAt, put, said)
+		}
+	}
+}
+
+// Every field Wardryx returns lands in state. A field not read shows a clean
+// plan, and the next write removes it.
+func TestReadCarriesEveryFieldIntoState(t *testing.T) {
+	fb := newFakeBackend(t, func(*http.Request) (int, string) {
+		return http.StatusOK, strings.Replace(storedIdentical, `"min_probability":0,`, `"min_probability":0.5,`, 1)
+	})
+	r := &wardryxPolicyResource{client: newTestWardryxClient(fb.URL)}
+	st := policyStateWith(t, r, map[string]any{"id": "acct-policy"}).State
+	resp := resource.ReadResponse{State: st}
+	r.Read(context.Background(), resource.ReadRequest{State: st}, &resp)
+	var got wardryxPolicyResourceModel
+	decodeState(t, resp.State, &got)
+
+	want := fullPolicyModel(t)
+	want.UpdatedAt = types.StringValue("t")
+	want.HoldIfSignal.MinProbability = types.Float64Value(0.5)
+	g, w := reflect.ValueOf(got), reflect.ValueOf(want)
+	for i := 0; i < w.NumField(); i++ {
+		if name := w.Type().Field(i).Name; name == "HoldIfSignal" {
+			continue
+		} else if !g.Field(i).Interface().(attr.Value).Equal(w.Field(i).Interface().(attr.Value)) {
+			t.Errorf("%s = %v, want %v", name, g.Field(i), w.Field(i))
+		}
+	}
+	h := got.HoldIfSignal
+	if h == nil || !h.Name.Equal(want.HoldIfSignal.Name) || !h.Values.Equal(want.HoldIfSignal.Values) ||
+		!h.MinProbability.Equal(want.HoldIfSignal.MinProbability) || !h.WhenAbsent.Equal(want.HoldIfSignal.WhenAbsent) {
+		t.Errorf("hold_if_signal = %+v, want %+v", h, want.HoldIfSignal)
+	}
+}
+
+// One apply writes many resources at once, and Wardryx before 2.10.1 does not
+// make policy writes take turns itself.
+func TestPolicyWritesTakeTurns(t *testing.T) {
+	var inFlight, most atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := inFlight.Add(1)
+		for m := most.Load(); n > m && !most.CompareAndSwap(m, n); m = most.Load() {
+		}
+		time.Sleep(20 * time.Millisecond)
+		inFlight.Add(-1)
+		if r.Method == http.MethodDelete {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":"p","target":"agent://x/*"}`))
+	}))
+	defer server.Close()
+	client := newTestWardryxClient(server.URL)
+
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			var err error
+			if i%2 == 0 {
+				_, err = client.PutPolicy(context.Background(), "p", WardryxPolicyDocument{Target: "agent://x/*"})
+			} else {
+				err = client.DeletePolicy(context.Background(), "p")
+			}
+			if err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	if got := most.Load(); got != 1 {
+		t.Errorf("%d policy writes were in flight at once, want 1", got)
+	}
+}
+
+// A policy deleted between the plan and the apply is not quietly written back.
+// Deleted before the refresh, the plan says create, and create goes ahead.
+func TestUpdateRefusesAPolicyDeletedSinceThePlan(t *testing.T) {
+	fb := newFakeBackend(t, func(r *http.Request) (int, string) {
+		if r.Method == http.MethodGet {
+			return http.StatusNotFound, `{"error":"not found"}`
+		}
+		return http.StatusOK, `{"id":"p","target":"agent://x/*","updated_at":"t2"}`
+	})
+	r := &wardryxPolicyResource{client: newTestWardryxClient(fb.URL)}
+	st := policyStateWith(t, r, map[string]any{"id": "p", "target": "agent://x/*", "updated_at": "t1"}).State
+
+	up := resource.UpdateResponse{State: st}
+	r.Update(context.Background(), resource.UpdateRequest{Plan: planOfState(st), State: st}, &up)
+	said := ""
+	for _, d := range up.Diagnostics.Errors() {
+		said += d.Detail()
+	}
+	for _, q := range fb.requests {
+		if q.Method == http.MethodPut {
+			t.Errorf("an update wrote back a policy deleted since the plan")
+		}
+	}
+	if !strings.Contains(said, "policy was deleted since the plan; run a new plan") {
+		t.Errorf("said %q", said)
+	}
+
+	cr := resource.CreateResponse{State: nullState(resourceSchema(t, r))}
+	r.Create(context.Background(), resource.CreateRequest{Plan: planOfState(st)}, &cr)
+	if cr.Diagnostics.HasError() {
+		t.Errorf("create of an absent policy was refused: %v", cr.Diagnostics)
 	}
 }

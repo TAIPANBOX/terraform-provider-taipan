@@ -24,7 +24,11 @@ func wardryxDo(method, path, body string) (int, map[string]any, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+os.Getenv("WARDRYX_KEY"))
+	key := os.Getenv("WARDRYX_KEY")
+	if path == "/v1/decide" {
+		key += "-gate" // see scripts/testacc-local.sh
+	}
+	req.Header.Set("Authorization", "Bearer "+key)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -106,6 +110,9 @@ func TestAccWardryxPolicyResource_ZeroIsNotAbsent(t *testing.T) {
 				Check: resource.ComposeAggregateTestCheckFunc(
 					testAccCheckStored(id, nil, "require_human_above_usd", "deny_above_usd"),
 					resource.TestCheckNoResourceAttr(name, "deny_above_usd"),
+					// The key is an org admin's, so wardryx stamped its org.
+					testAccCheckStored(id, map[string]string{"org": `"taipan-acctest-org"`}),
+					resource.TestCheckResourceAttr(name, "org", "taipan-acctest-org"),
 					testAccCheckDecision(agent, "allow"),
 				),
 			},

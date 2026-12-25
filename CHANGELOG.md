@@ -19,13 +19,31 @@ Read this before the first plan after upgrading.
   one now shows it as a change to empty: add it to the configuration before you
   apply, or the apply removes it (this time visibly). A rule an earlier apply
   already removed does not come back on its own.
-- **`org` is kept when unset**, and shown in state.
+- **`org` is kept when unset**, and shown in state. A change of `org` made
+  outside Terraform is then kept too, without a diff: set it, including
+  `org = ""`, to have Terraform hold it.
 - **The two thresholds are no longer computed.** Unset is null, not `0`.
   Configuration that reads them as outputs gets null for an unset one.
-- **Creating over an existing policy is refused** when the write would remove or
-  change anything it holds. Use `terraform import`, then plan.
+- **Creating over an existing policy is refused** unless the two are identical,
+  field for field. That includes a field only your configuration has: naming an
+  `org` on a policy that governs every org narrows it. Use `terraform import`,
+  then plan.
+- **An update is refused when the policy was written or deleted since Terraform
+  read it** (writes are seen by `updated_at`, one-second granularity). Make a
+  new plan. Without a refresh,
+  state written by 0.2.x refuses to write over any of the new fields.
 - **A field this provider does not know** is a warning at plan and an error at
   apply, instead of being removed by the write.
+
+**Wardryx versions.** The full set of attributes needs Wardryx 2.6.0 or later, a
+threshold of `0` needs 1.1.1, and 2.10.1 or later is recommended: it makes
+policy writes take turns and answers `503` to one that waits too long.
+
+### Also in this release
+
+- **Policy writes are sent one at a time** by one provider process.
+- **Importing a passport warns** about top-level keys the resource does not
+  model (such as `created_at`): an update rewrites the file without them.
 
 ### Older changes since v0.2.0
 

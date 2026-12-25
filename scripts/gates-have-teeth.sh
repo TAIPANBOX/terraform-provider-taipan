@@ -492,6 +492,8 @@ run_case "policy mutants: the killing test stops asserting" fail 'MUTANTS=M2 ./s
 run_case "policy mutants: an anchor that has gone" fail 'MUTANTS=M7 ./scripts/wardryx-policy-mutants.sh' \
 	"$(py 'edit("internal/provider/wardryx_policy_resource.go", "if len(result.Unknown) > 0 {", "if 0 < len(result.Unknown) {")')" \
 	"STALE"
+run_case "policy mutants: no mutant of that name" fail_env 'MUTANTS=M999 ./scripts/wardryx-policy-mutants.sh' 'pass' \
+	"MEASURED NOTHING"
 
 echo
 if [ -n "$(git status --porcelain)" ]; then

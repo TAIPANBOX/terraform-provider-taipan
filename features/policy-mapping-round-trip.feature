@@ -141,3 +141,54 @@ Feature: Turning a policy into the wire and back
     When the operator applies it as a new resource
     Then the apply fails, names the fields and says to import
     And nothing is written
+
+  @test:TestCreateDoesNotChangeAStoredRuleUnseen
+  Scenario: Creating over a policy that differs in one value
+    Given a stored policy with deny_above_usd 0
+    When the operator creates it with 100
+    Then the apply fails and nothing is written
+
+  @test:TestCreateAdoptsOnlyAnIdenticalPolicy
+  Scenario: A new resource adopts only an identical policy
+    Given a stored policy
+    When the configuration adds or drops any field of it
+    Then the apply fails naming that field
+    # A field the configuration adds is a change too: a policy with no org
+    # governs every org, and naming one narrows it.
+
+  @test:TestUpdateRefusesAPolicyWrittenSinceThePlan
+  Scenario: The policy was written between the plan and the apply
+    Given a plan made before somebody else changed the policy
+    When it is applied
+    Then nothing is written and a new plan is asked for
+
+  @test:TestUpdateRefusesAPolicyDeletedSinceThePlan
+  Scenario: The policy was deleted between the plan and the apply
+    Given a plan that updates a policy somebody has since deleted
+    When it is applied
+    Then nothing is written and a new plan is asked for
+
+  @test:TestUpdateFromStateOfAnEarlierVersion
+  Scenario: State from an earlier version, applied without a refresh
+    Given a stored rule that the old state never held
+    When the operator applies
+    Then nothing is written and a refresh is asked for
+
+  @test:TestReadCarriesEveryFieldIntoState
+  Scenario: Every field Wardryx returns is read
+    Given a stored policy with every field set
+    When it is read back
+    Then each one is in state
+
+  @test:TestAnOrgLeftOutOfTheConfigurationKeepsTheStoredOne
+  Scenario: An org the configuration does not name
+    Given a policy whose org is stored in state
+    When the configuration leaves org unset
+    Then the plan keeps the stored org
+    # This also keeps a change of org made outside Terraform, without a diff.
+    # To have Terraform hold the org, set it, including org = "".
+
+  @test:TestPolicyWritesTakeTurns
+  Scenario: Many policies in one apply
+    Given several policy writes at once
+    Then one is in flight at a time

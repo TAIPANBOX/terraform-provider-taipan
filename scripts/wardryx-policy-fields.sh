@@ -11,6 +11,11 @@
 #   ./scripts/wardryx-policy-fields.sh <wardryx-dir>          compare
 #   ./scripts/wardryx-policy-fields.sh --write <wardryx-dir>  refresh the sample
 #
+# The sample is taken from a released wardryx tag, named in its header. CI
+# reads the tag there, checks that release out, and holds the sample and the
+# acceptance tests to it. wardryx main is compared too, as a warning only. To
+# move to a new release: check out its tag, run --write, commit the sample.
+#
 # After --write, `go test ./internal/provider/` names every field the provider
 # now has to learn (or to list as refused by wardryx, with the reason).
 # It reads struct fields line by line and refuses a line it cannot read, a
@@ -71,11 +76,17 @@ for label, rel, name in STRUCTS:
         nothing(f"struct {name} in {src} has no field")
 
 if write:
-    sha = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    def git(*a):
+        return subprocess.run(["git", "-C", str(root), *a], capture_output=True, text=True).stdout.strip()
+
+    sha = git("rev-parse", "HEAD")
+    tag = git("describe", "--tags", "--exact-match")
+    if not sha or not tag:
+        nothing(f"{root} is not a checkout of a released tag, and the sample is pinned to one")
     head = [
         "# Wardryx's policy fields: <struct> <json name> <Go type>.",
         "# Written by scripts/wardryx-policy-fields.sh --write; never edit by hand.",
-        f"# Read from TAIPANBOX/wardryx at {sha or 'an unrecorded commit'}.",
+        f"# Read from TAIPANBOX/wardryx at {tag} ({sha}).",
     ]
     PIN.parent.mkdir(parents=True, exist_ok=True)
     PIN.write_text("\n".join(head + lines) + "\n")

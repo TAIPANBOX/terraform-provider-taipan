@@ -1,6 +1,6 @@
 # Wardryx's policy fields: <struct> <json name> <Go type>.
 # Written by scripts/wardryx-policy-fields.sh --write; never edit by hand.
-# Read from TAIPANBOX/wardryx at ca9a704fea307e827817c4c1d2fcfd14307bfe59.
+# Read from TAIPANBOX/wardryx at v2.10.1 (a904269f3efe8fd031d90b8212bcd549d105f100).
 policy name string
 policy target string
 policy org string

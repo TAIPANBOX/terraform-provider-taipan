@@ -63,7 +63,9 @@ go build ./...
 ./scripts/scenarios-have-tests.sh  # invariant 9
 ./scripts/readme-numbers.sh        # invariant 10
 ./scripts/no-reader-leaves-a-pipe-early.sh  # invariant 12
-./scripts/wardryx-policy-fields.sh ../wardryx  # invariant 13
+./scripts/wardryx-policy-fields.sh <dir>       # invariant 13; <dir> holds the
+                                               # release the sample names:
+                                               # git -C ../wardryx archive <tag> | tar -x -C <dir>
 ./scripts/wardryx-policy-mutants.sh            # invariant 13
 ./scripts/gates-have-teeth.sh   # invariant 8; needs a clean tree
 ```
@@ -236,15 +238,18 @@ an absent invariant.
     drift and race. A field wardryx types as a pointer is Optional only, so null
     stays unsent and zero is sent. A stored field the provider does not know is
     a warning on read and refuses the write. Create over an existing policy
-    refuses when anything stored would be removed or changed. The three fields
+    goes ahead only when the two are equal field for field, in both directions.
+    Update refuses a policy that is gone or whose `updated_at` is not the state's, and state
+    from before 0.3.0 refuses to meet a field it never held. The three fields
     wardryx refuses at PUT are listed, with the reason, in the schema test.
-    *(gate: `scripts/wardryx-policy-fields.sh` holds the pinned sample to
-    wardryx's source, in the acceptance job; test:
+    *(gate: `scripts/wardryx-policy-fields.sh` holds the pinned sample to the
+    wardryx release it names, in the acceptance job, and only warns about
+    wardryx main; test:
     `TestWardryxPolicySchemaMatchesThePinnedFields` holds the schema to the
-    sample; `scripts/wardryx-policy-mutants.sh`, twelve named mutants, in CI;
+    sample; `scripts/wardryx-policy-mutants.sh`, named mutants, in CI;
     teeth cases for all three in `gates-have-teeth.sh`)* Not held: the
-    write check reads and then writes, so a concurrent change between the two
-    is not seen.
+    write check reads and then writes with no lock on wardryx, and
+    `updated_at` has one-second granularity.
 
 ## Decisions that have no gate yet
 

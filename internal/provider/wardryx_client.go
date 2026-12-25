@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 )
 
 // WardryxClient is a minimal HTTP client for Wardryx's admin policy-as-code
@@ -29,6 +30,11 @@ type WardryxClient struct {
 	// server-side, not by this client.
 	APIKey     string
 	HTTPClient *http.Client
+
+	// writes makes PUT and DELETE take turns. One apply writes many
+	// resources at once, and Wardryx before 2.10.1 does not order policy
+	// writes itself, so two could be answered 200 with one in force.
+	writes sync.Mutex
 }
 
 // WardryxPolicyDocument is one policy body, sent as the PUT /v1/policies/{id}
@@ -151,6 +157,8 @@ func (c *WardryxClient) PutPolicy(ctx context.Context, id string, doc WardryxPol
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Authorization", "Bearer "+c.APIKey)
 
+	c.writes.Lock()
+	defer c.writes.Unlock()
 	respBody, status, err := c.do(httpReq)
 	if err != nil {
 		return nil, err
@@ -206,6 +214,8 @@ func (c *WardryxClient) DeletePolicy(ctx context.Context, id string) error {
 	}
 	httpReq.Header.Set("Authorization", "Bearer "+c.APIKey)
 
+	c.writes.Lock()
+	defer c.writes.Unlock()
 	respBody, status, err := c.do(httpReq)
 	if err != nil {
 		return err

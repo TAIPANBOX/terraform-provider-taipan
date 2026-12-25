@@ -88,8 +88,8 @@ func TestAnExplicitZeroThresholdReachesWardryx(t *testing.T) {
 	planned := policyStateWith(t, r, map[string]any{
 		"id": "p", "target": "agent://x/*", "require_human_above_usd": 0.0, "deny_above_usd": 0.0,
 	}).State
-	resp := resource.UpdateResponse{State: planned}
-	r.Update(context.Background(), resource.UpdateRequest{Plan: planOfState(planned), State: planned}, &resp)
+	resp := resource.CreateResponse{State: nullState(resourceSchema(t, r))}
+	r.Create(context.Background(), resource.CreateRequest{Plan: planOfState(planned)}, &resp)
 
 	put := ""
 	for _, q := range fb.requests {
@@ -296,5 +296,45 @@ func TestAnOrgLeftOutOfTheConfigurationKeepsTheStoredOne(t *testing.T) {
 	}
 	if resp.PlanValue.ValueString() != "acme" {
 		t.Errorf("planned org = %v, want the stored acme", resp.PlanValue)
+	}
+}
+
+// A field Wardryx takes from its policy file only is not something a provider
+// upgrade will ever manage, and the advice says so.
+func TestAFileOnlyFieldIsNotBlamedOnTheProviderVersion(t *testing.T) {
+	for stored, want := range map[string]string{
+		`{"id":"p","target":"agent://x/*","when_no_grant":"hold"}`: "policy file",
+		`{"id":"p","target":"agent://x/*","deny_brand_new":["x"]}`: "Upgrade the provider",
+	} {
+		fb := newFakeBackend(t, func(*http.Request) (int, string) { return http.StatusOK, stored })
+		r := &wardryxPolicyResource{client: newTestWardryxClient(fb.URL)}
+		st := policyStateWith(t, r, map[string]any{"id": "p"}).State
+		resp := resource.ReadResponse{State: st}
+		r.Read(context.Background(), resource.ReadRequest{State: st}, &resp)
+		said := ""
+		for _, d := range resp.Diagnostics.Warnings() {
+			said += d.Detail()
+		}
+		if !strings.Contains(said, want) {
+			t.Errorf("%s: said %q, want %q", stored, said, want)
+		}
+	}
+}
+
+// The refusal of a create says how an org got onto the stored policy.
+func TestTheCreateRefusalNamesTheStampedOrg(t *testing.T) {
+	fb := newFakeBackend(t, func(*http.Request) (int, string) {
+		return http.StatusOK, `{"id":"p","target":"agent://x/*","org":"acme"}`
+	})
+	r := &wardryxPolicyResource{client: newTestWardryxClient(fb.URL)}
+	st := policyStateWith(t, r, map[string]any{"id": "p", "target": "agent://x/*"}).State
+	resp := resource.CreateResponse{State: nullState(resourceSchema(t, r))}
+	r.Create(context.Background(), resource.CreateRequest{Plan: planOfState(st)}, &resp)
+	said := ""
+	for _, d := range resp.Diagnostics.Errors() {
+		said += d.Detail()
+	}
+	if !strings.Contains(said, `set org = "acme"`) {
+		t.Errorf("the refusal gives no way out but import: %q", said)
 	}
 }
