@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased, since v0.2.0 (to be tagged 0.3.0)
+## 0.3.0 (2026-12-25)
+
+The first release since v0.2.0 (2026-09-13). It breaks `taipan_wardryx_policy`
+in the ways listed below; the other resources keep their schemas.
 
 ### Breaking: `taipan_wardryx_policy`
 
@@ -45,13 +48,6 @@ policy writes take turns and answers `503` to one that waits too long.
 - **Importing a passport warns** about top-level keys the resource does not
   model (such as `created_at`): an update rewrites the file without them.
 
-### Older changes since v0.2.0
-
-Thirty-six commits on `main` after the v0.2.0 tag (2026-09-13, counted 2026-12-19). Nothing here is
-tagged or published yet: the Terraform Registry still serves v0.2.0, and a tag
-waits for the owner (CLAUDE.md, the working loop). Apart from the section
-above, no resource schema changed.
-
 ### Fixed
 
 - **`taipan_agent_passport.attestation_method` names all six methods.** The
@@ -70,11 +66,13 @@ above, no resource schema changed.
 - **`google.golang.org/grpc` v1.83.2** (indirect): govulncheck reported
   GO-2026-6348 and GO-2026-6061/6443 as reachable on v1.82.1, and reports none
   after the move (#44).
-- **agent-stack-go v2.1.0**, through v1.0.1 (an RSA modulus bounded in
+- **agent-stack-go v2.1.1**, through v1.0.1 (an RSA modulus bounded in
   delegation's key parsing, a path this provider does not reach), v1.0.2,
   v1.1.0, v1.3.0, the v2 module (#58) and the Go rebuilds v2.0.1 to v2.0.3
-  (#44, #45, #47, #56, #58, #59, #62, #66) and v2.1.0 (#77). Nothing on the provider's wire moved.
+  (#44, #45, #47, #56, #58, #59, #62, #66), v2.1.0 (#77) and v2.1.1 (#79).
+  Nothing on the provider's wire moved.
 - **The estate secret scan** runs on every pull request and push to `main` (#51).
+- **A superseded pull request run is cancelled** in CI (#75).
 
 ### Documentation and gates
 
@@ -83,4 +81,6 @@ above, no resource schema changed.
   other TokenFuse Cloud resource (#49).
 - Publishing is the tag path, recorded as proven on v0.2.0 (#42).
 - No gate pipes into a reader that leaves early (invariant 12, #63).
-- GitHub Actions and Dependabot bumps (#43, #46, #48, #52, #61, #64).
+- GitHub Actions and Dependabot bumps (#43, #46, #48, #52, #61, #64, #76).
+- Every CRUD and import method is unit-tested against an httptest backend (#71),
+  and CI holds a coverage floor (#69, #72).
