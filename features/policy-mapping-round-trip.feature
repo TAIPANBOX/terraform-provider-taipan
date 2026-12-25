@@ -44,7 +44,8 @@ Feature: Turning a policy into the wire and back
   Scenario: Wardryx returns a policy with its optional fields omitted
     Given a stored policy where every omitempty field was left off the wire
     When it is read back into Terraform state
-    Then every attribute holds a concrete value rather than null
+    Then every attribute with a Default holds a concrete value rather than null
+    And a threshold or signal rule wardryx does not hold stays null
     # This is not tidiness. Each of those attributes is Computed with a
     # Default, so planning has already resolved an unset one to its zero
     # value. State holding null instead would disagree with the resolved plan,
@@ -99,3 +100,95 @@ Feature: Turning a policy into the wire and back
     # invents" broken at the transport layer instead of the mapping layer.
     # This is also the layer a compromised proxy or a misbehaving backend
     # would use to run a `terraform apply` host out of memory.
+
+  @test:TestAnExplicitZeroThresholdReachesWardryx
+  Scenario: A threshold of zero
+    Given a policy with require_human_above_usd and deny_above_usd set to 0
+    When it is written
+    Then Wardryx receives both zeros
+    # Zero there means "hold" or "deny" every priced call, and absent means no
+    # threshold, so dropping it turns the strictest rule into none.
+
+  @test:TestAnAbsentThresholdIsNotReadAsZero
+  Scenario: A policy with no threshold
+    Given a stored policy with neither threshold
+    When it is read back
+    Then both are unset in state, not 0
+
+  @test:TestWardryxPolicySchemaMatchesThePinnedFields
+  Scenario: Every field Wardryx's PUT accepts has an attribute
+    Given the pinned list of Wardryx's policy fields
+    Then the resource's attributes are that list, less the three Wardryx refuses at PUT
+    # The list itself is held to Wardryx's source by
+    # scripts/wardryx-policy-fields.sh in the acceptance job.
+
+  @test:TestAFieldTheProviderDoesNotKnowIsReportedOnRead
+  Scenario: Wardryx holds a field this provider version does not know
+    Given a stored policy with a newer field
+    When Terraform refreshes it
+    Then the plan carries a warning that names the field
+
+  @test:TestAWriteThatWouldEraseAnUnknownFieldIsRefused
+  Scenario: A write over a field this provider does not know
+    Given a stored policy with a newer field
+    When the operator applies a change to it
+    Then the apply fails naming the field
+    And nothing is written
+
+  @test:TestCreateDoesNotEraseAPolicyThatAlreadyExists
+  Scenario: Creating a resource for a policy that already exists
+    Given a stored policy holding rules the configuration does not mention
+    When the operator applies it as a new resource
+    Then the apply fails, names the fields and says to import
+    And nothing is written
+
+  @test:TestCreateDoesNotChangeAStoredRuleUnseen
+  Scenario: Creating over a policy that differs in one value
+    Given a stored policy with deny_above_usd 0
+    When the operator creates it with 100
+    Then the apply fails and nothing is written
+
+  @test:TestCreateAdoptsOnlyAnIdenticalPolicy
+  Scenario: A new resource adopts only an identical policy
+    Given a stored policy
+    When the configuration adds or drops any field of it
+    Then the apply fails naming that field
+    # A field the configuration adds is a change too: a policy with no org
+    # governs every org, and naming one narrows it.
+
+  @test:TestUpdateRefusesAPolicyWrittenSinceThePlan
+  Scenario: The policy was written between the plan and the apply
+    Given a plan made before somebody else changed the policy
+    When it is applied
+    Then nothing is written and a new plan is asked for
+
+  @test:TestUpdateRefusesAPolicyDeletedSinceThePlan
+  Scenario: The policy was deleted between the plan and the apply
+    Given a plan that updates a policy somebody has since deleted
+    When it is applied
+    Then nothing is written and a new plan is asked for
+
+  @test:TestUpdateFromStateOfAnEarlierVersion
+  Scenario: State from an earlier version, applied without a refresh
+    Given a stored rule that the old state never held
+    When the operator applies
+    Then nothing is written and a refresh is asked for
+
+  @test:TestReadCarriesEveryFieldIntoState
+  Scenario: Every field Wardryx returns is read
+    Given a stored policy with every field set
+    When it is read back
+    Then each one is in state
+
+  @test:TestAnOrgLeftOutOfTheConfigurationKeepsTheStoredOne
+  Scenario: An org the configuration does not name
+    Given a policy whose org is stored in state
+    When the configuration leaves org unset
+    Then the plan keeps the stored org
+    # This also keeps a change of org made outside Terraform, without a diff.
+    # To have Terraform hold the org, set it, including org = "".
+
+  @test:TestPolicyWritesTakeTurns
+  Scenario: Many policies in one apply
+    Given several policy writes at once
+    Then one is in flight at a time

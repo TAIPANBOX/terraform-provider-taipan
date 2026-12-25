@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -47,6 +48,19 @@ func fullPolicyModel(t *testing.T) wardryxPolicyResourceModel {
 		DenyAboveUSD:         types.Float64Value(25),
 		MaxSteps:             types.Int64Value(10),
 		DenyIfUnattested:     types.BoolValue(true),
+
+		Org:                   types.StringValue("acme"),
+		AllowTool:             stringList(t, "read"),
+		AllowModels:           stringList(t, "claude-*"),
+		RequireIdentitySource: stringList(t, "agent-token"),
+		DenyIfChainUnproven:   types.BoolValue(true),
+		MaxChainDepth:         types.Int64Value(3),
+		RequireRootPrincipal:  types.StringValue("user://acme/*"),
+		HoldIfSignal: &signalRuleModel{
+			Name: types.StringValue("action.risk_class"), Values: stringList(t, "destructive"),
+			MinProbability: types.Float64Value(0), WhenAbsent: types.StringValue("hold"),
+		},
+		GrantTool: stringList(t, "search"),
 	}
 }
 
@@ -72,10 +86,10 @@ func TestModelToDocumentCarriesEveryFieldTheOperatorWrote(t *testing.T) {
 	if len(doc.AllowDomains) != 1 || doc.AllowDomains[0] != "api.example.com" {
 		t.Errorf("allow_domains: got %v", doc.AllowDomains)
 	}
-	if doc.RequireHumanAboveUSD != 5 {
+	if doc.RequireHumanAboveUSD == nil || *doc.RequireHumanAboveUSD != 5 {
 		t.Errorf("require_human_above_usd: got %v", doc.RequireHumanAboveUSD)
 	}
-	if doc.DenyAboveUSD != 25 {
+	if doc.DenyAboveUSD == nil || *doc.DenyAboveUSD != 25 {
 		t.Errorf("deny_above_usd: got %v", doc.DenyAboveUSD)
 	}
 	if doc.MaxSteps != 10 {
@@ -83,6 +97,20 @@ func TestModelToDocumentCarriesEveryFieldTheOperatorWrote(t *testing.T) {
 	}
 	if !doc.DenyIfUnattested {
 		t.Error("deny_if_unattested: got false, the operator wrote true")
+	}
+	got, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`"org":"acme"`, `"allow_tool":["read"]`, `"allow_models":["claude-*"]`,
+		`"require_identity_source":["agent-token"]`, `"deny_if_chain_unproven":true`, `"max_chain_depth":3`,
+		`"require_root_principal":"user://acme/*"`, `"grant_tool":["search"]`,
+		`"hold_if_signal":{"name":"action.risk_class","values":["destructive"],"min_probability":0,"when_absent":"hold"}`,
+	} {
+		if !strings.Contains(string(got), want) {
+			t.Errorf("the document lacks %s: %s", want, got)
+		}
 	}
 }
 
@@ -123,10 +151,12 @@ func TestRecordToModelResolvesEveryOptionalToAConcreteValue(t *testing.T) {
 	t.Parallel()
 
 	// Wardryx's own omitempty means an unset field never reaches the wire, so
-	// it decodes as its Go zero value. Every one of these attributes is
+	// it decodes as its Go zero value. Every attribute listed here is
 	// Computed with a Default equal to that zero value, so planning has
 	// already resolved them. State holding null instead would disagree with
-	// the resolved plan, and that disagreement is a perpetual diff.
+	// the resolved plan, and that disagreement is a perpetual diff. The
+	// thresholds and hold_if_signal have no Default and stay null: there
+	// absent and zero are different rules.
 	//
 	// This test does not see a perpetual diff; nothing at this level can. It
 	// holds the one precondition that makes it impossible from this side.
@@ -141,13 +171,19 @@ func TestRecordToModelResolvesEveryOptionalToAConcreteValue(t *testing.T) {
 		"id":                      data.ID,
 		"name":                    data.Name,
 		"target":                  data.Target,
-		"require_human_above_usd": data.RequireHumanAboveUSD,
-		"deny_above_usd":          data.DenyAboveUSD,
+		"org":                     data.Org,
 		"max_steps":               data.MaxSteps,
 		"deny_if_unattested":      data.DenyIfUnattested,
 		"updated_at":              data.UpdatedAt,
 		"deny_tool":               data.DenyTool,
+		"allow_tool":              data.AllowTool,
+		"allow_models":            data.AllowModels,
 		"allow_domains":           data.AllowDomains,
+		"require_identity_source": data.RequireIdentitySource,
+		"deny_if_chain_unproven":  data.DenyIfChainUnproven,
+		"max_chain_depth":         data.MaxChainDepth,
+		"require_root_principal":  data.RequireRootPrincipal,
+		"grant_tool":              data.GrantTool,
 	} {
 		if v.IsNull() {
 			t.Errorf("%s came back null; every attribute here is Computed with a Default, so null disagrees with the resolved plan", name)
@@ -157,6 +193,10 @@ func TestRecordToModelResolvesEveryOptionalToAConcreteValue(t *testing.T) {
 		}
 	}
 
+	if !data.RequireHumanAboveUSD.IsNull() || !data.DenyAboveUSD.IsNull() || data.HoldIfSignal != nil {
+		t.Errorf("a threshold or rule wardryx does not hold became a value: %v %v %v",
+			data.RequireHumanAboveUSD, data.DenyAboveUSD, data.HoldIfSignal)
+	}
 	if data.ID.ValueString() != "policy-with-nothing-set" {
 		t.Errorf("id: got %q", data.ID.ValueString())
 	}

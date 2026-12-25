@@ -417,6 +417,85 @@ run_case "no-reader-leaves-a-pipe-early: no workflow step is read" fail \
 	'measured NOTHING'
 
 echo
+echo "=== the wardryx policy fields ==="
+
+# A wardryx checkout made out of the pinned sample, so these cases need no
+# sibling repository. Rebuilt before each case: restore() only resets this tree.
+WX="$(mktemp -d)"
+export WX
+fake_wardryx() {
+	python3 - <<'PY'
+import os
+import pathlib
+root = pathlib.Path(os.environ["WX"])
+pin = pathlib.Path("internal/provider/testdata/wardryx-policy-fields.txt").read_text()
+rows = [ln.split() for ln in pin.splitlines() if ln and not ln.startswith("#")]
+
+
+def struct(name, label, extra=""):
+    body = "".join(f'\tF{i} {t} `json:"{n},omitempty"`\n' for i, (s, n, t) in enumerate(rows) if s == label)
+    return f"type {name} struct {{\n\t// a comment\n{extra}{body}}}\n"
+
+
+(root / "internal/policy").mkdir(parents=True, exist_ok=True)
+(root / "internal/api").mkdir(parents=True, exist_ok=True)
+(root / "internal/policy/policy.go").write_text(struct("Policy", "policy") + struct("SignalRule", "signal"))
+(root / "internal/api/api.go").write_text(struct("policyDTO", "dto", "\tpolicy.Policy\n"))
+PY
+}
+wx_case() {
+	fake_wardryx
+	run_case "$1" "$2" './scripts/wardryx-policy-fields.sh "$WX"' "$3" "${4:-}"
+}
+WXP='import os
+p = os.environ["WX"] + "/internal/policy/policy.go"
+'
+wx_case "wardryx-policy-fields: the sample and wardryx agree" pass 'pass'
+wx_case "wardryx-policy-fields: wardryx gains a field" fail \
+	"$(py "$WXP"'edit(p, "type Policy struct {\n", "type Policy struct {\n\tBrand []string `json:\"deny_brand_new,omitempty\"`\n")')" \
+	"wardryx has a field the pinned sample does not: policy deny_brand_new []string"
+wx_case "wardryx-policy-fields: a threshold stops being a pointer" fail \
+	"$(py "$WXP"'import re
+s = open(p).read()
+new, n = re.subn(r"\*float64 (`json:\"deny_above_usd)", r"float64 \1", s)
+assert n == 1
+open(p, "w").write(new)')" \
+	"the pinned sample has a field wardryx does not: policy deny_above_usd *float64"
+wx_case "wardryx-policy-fields: the Policy struct is renamed" fail \
+	"$(py "$WXP"'edit(p, "type Policy struct", "type Rule struct")')" \
+	"MEASURED NOTHING"
+wx_case "wardryx-policy-fields: a field line it cannot read" fail \
+	"$(py "$WXP"'edit(p, "type Policy struct {\n", "type Policy struct {\n\tEmbedded\n")')" \
+	"MEASURED NOTHING"
+wx_case "wardryx-policy-fields: no wardryx source" fail \
+	"$(py "$WXP"'os.remove(p)')" \
+	"MEASURED NOTHING"
+rm -rf "$WX"
+
+# The other half, which runs with go test: the schema against the sample.
+SCHEMA_GATE="go test ./internal/provider/ -run '^TestWardryxPolicySchemaMatchesThePinnedFields\$' -count=1"
+run_case "policy schema: an attribute is dropped from the schema" fail "$SCHEMA_GATE" \
+	"$(py 'edit("internal/provider/wardryx_policy_resource.go", "\"allow_tool\":    optionalList(", "\"allow_toolz\":    optionalList(")')" \
+	"schema attributes"
+run_case "policy schema: the sample holds a field the schema lacks" fail "$SCHEMA_GATE" \
+	"$(py 'p = "internal/provider/testdata/wardryx-policy-fields.txt"
+s = open(p).read()
+open(p, "w").write(s + "policy deny_brand_new []string\n")')" \
+	"schema attributes"
+run_case "policy schema: an empty sample" fail "$SCHEMA_GATE" \
+	"$(py 'open("internal/provider/testdata/wardryx-policy-fields.txt", "w").write("# empty\n")')" \
+	"lists no field"
+
+run_case "policy mutants: the killing test stops asserting" fail 'MUTANTS=M2 ./scripts/wardryx-policy-mutants.sh' \
+	"$(py 'edit("internal/provider/wardryx_policy_fields_test.go", "if !v.IsNull() {", "if !v.IsNull() && v.IsUnknown() {")')" \
+	"SURVIVED M2"
+run_case "policy mutants: an anchor that has gone" fail 'MUTANTS=M7 ./scripts/wardryx-policy-mutants.sh' \
+	"$(py 'edit("internal/provider/wardryx_policy_resource.go", "if len(result.Unknown) > 0 {", "if 0 < len(result.Unknown) {")')" \
+	"STALE"
+run_case "policy mutants: no mutant of that name" fail_env 'MUTANTS=M999 ./scripts/wardryx-policy-mutants.sh' 'pass' \
+	"MEASURED NOTHING"
+
+echo
 if [ -n "$(git status --porcelain)" ]; then
 	printf 'FAIL: this script left the tree dirty, so it cannot be trusted about anything above\n'
 	git status --porcelain | head -5

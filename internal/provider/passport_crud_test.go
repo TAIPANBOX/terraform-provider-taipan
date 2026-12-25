@@ -483,3 +483,28 @@ func TestPassportRejectsUndecodablePlanAndState(t *testing.T) {
 		}
 	}
 }
+
+// An update renders the whole file, so a key the resource does not model is
+// gone after it. Import says so.
+func TestPassportImportWarnsAboutKeysAnUpdateWouldDrop(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "p.json")
+	doc := `{"schema":"taipanbox.dev/agent-passport/v0.1","id":"agent://a.example/x","owner":"o@a.example","created_at":"2026-01-01T00:00:00Z","x_custom":1}`
+	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := &passportResource{}
+	resp := resource.ImportStateResponse{State: nullState(resourceSchema(t, r))}
+	r.ImportState(context.Background(), resource.ImportStateRequest{ID: path}, &resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("ImportState: %v", resp.Diagnostics)
+	}
+	said := ""
+	for _, d := range resp.Diagnostics.Warnings() {
+		said += d.Detail()
+	}
+	for _, key := range []string{"created_at", "x_custom"} {
+		if !strings.Contains(said, key) {
+			t.Errorf("import says nothing about %s: %q", key, said)
+		}
+	}
+}

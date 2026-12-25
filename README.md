@@ -281,10 +281,17 @@ resource "taipan_wardryx_policy" "ops_guard" {
 
   deny_tool               = ["shell_exec"]
   allow_domains           = ["good.example.com"]
+  allow_tool              = ["search", "read_file"]
   require_human_above_usd = 500
   deny_above_usd          = 5000
   max_steps               = 40
   deny_if_unattested      = true
+
+  hold_if_signal = {
+    name            = "action.risk_class"
+    values          = ["destructive"]
+    min_probability = 0.8
+  }
 }
 ```
 
@@ -301,18 +308,51 @@ of a false "no changes". **Unlike `taipan_budget`, this Delete is real**:
 Wardryx's policy API has an actual `DELETE /v1/policies/{id}`, so destroying
 this resource removes the rule from Wardryx, not just from Terraform state.
 
-Fields: `id` (the policy id, e.g. `ops-guard`, required, forces replacement --
-Wardryx addresses policies by id, not name, and there is no rename) and
-`target` (the `agent://` glob, required) are the only required attributes.
-`name` / `deny_tool` / `allow_domains` / `require_human_above_usd` /
-`deny_above_usd` / `max_steps` / `deny_if_unattested` are all optional,
-mirroring `policy.Policy`'s fields in the wardryx repo one-for-one; each has
-a matching zero-value default (`""` / `[]` / `0` / `false`), since Wardryx's
-own wire format can't distinguish an explicitly-set zero value from an
-omitted one (`omitempty`) and a mismatched default would otherwise make
-every plan for an unconfigured field fail with "provider produced
-inconsistent result". `updated_at` is computed: the RFC 3339 timestamp of
-this policy's last write, as reported by Wardryx.
+**A write replaces the whole policy**, so every field Wardryx's `PUT` accepts
+is an attribute here: `name`, `org`, `deny_tool`, `allow_tool`, `allow_models`,
+`allow_domains`, `require_human_above_usd`, `deny_above_usd`, `max_steps`,
+`deny_if_unattested`, `require_identity_source`, `deny_if_chain_unproven`,
+`max_chain_depth`, `require_root_principal`, `hold_if_signal` and
+`grant_tool`, besides the required `id` (changing it forces replacement) and
+`target`. `when_no_grant` and `require_preview` are not: Wardryx takes them from
+its policy file only. These need provider 0.3.0.
+
+**Which Wardryx.** The full set of attributes needs 2.6.0 or later; a threshold
+of `0` needs 1.1.1. An older server answers an attribute it does not know with a
+400, or (before 1.3.1) drops it and Terraform reports "inconsistent result".
+**2.10.1 or later is recommended**: it makes policy writes take turns, and a
+write that waits too long for its turn answers `503` and changes nothing, so
+apply again. The provider also sends its own writes one at a time, which covers
+one apply against an older server, not two applies at once.
+
+- **The two thresholds tell unset from zero.** Unset is no threshold; `0` holds
+  (`require_human_above_usd`) or denies (`deny_above_usd`) every priced call.
+- Elsewhere the zero value (`""`, `[]`, `0`, `false`) is the default and means
+  "no restriction of this kind", as in Wardryx. An empty `allow_tool` does not
+  mean "no tool".
+- `org` left unset keeps the stored one, **including a change made to it
+  outside Terraform, without a diff**. Set `org` (also `org = ""`) to have
+  Terraform hold it. With an org admin key in a multi-org Wardryx, leave it unset
+  or set it to your own org.
+- **Before a write, the stored policy is read.** Creating a resource over a
+  policy that already exists goes ahead only when the two are identical;
+  otherwise import it. (If a create failed after Wardryx had stored it, an org
+  admin key's policy carries your org: set `org` or import.) An update is refused
+  when the policy was written or deleted since Terraform read it (by `updated_at`): make a
+  new plan. A stored field this provider version does not know is a warning at
+  plan and an error at apply.
+- **What that check cannot see:** `updated_at` has one-second granularity, and
+  there is no lock between the read and the write.
+- **Renaming a resource:** use a `moved` block, and do not set
+  `create_before_destroy`. A create of an identical policy adopts it, and
+  destroying the old address then deletes it.
+- The list is held to Wardryx by `scripts/wardryx-policy-fields.sh` and
+  `internal/provider/testdata/wardryx-policy-fields.txt`; refresh the sample
+  with `./scripts/wardryx-policy-fields.sh --write <wardryx-dir>`, from a
+  checkout of a released Wardryx tag.
+
+`updated_at` is computed: the RFC 3339 timestamp of this policy's last write, as
+reported by Wardryx.
 
 `terraform import taipan_wardryx_policy.<name> <policy_id>` brings an existing
 Wardryx policy under management.
@@ -378,7 +418,7 @@ terraform {
   required_providers {
     taipan = {
       source  = "TAIPANBOX/taipan"
-      version = "~> 0.2"
+      version = "~> 0.3"
     }
   }
 }
@@ -472,7 +512,7 @@ not-found/error-response cases each resource's Read/Delete branch on).
 ### What is covered, and what a coverage figure here does not mean
 
 `go test -race ./...` reaches **at least 92% of statements**, and `features/`
-declares **12 scenarios**, each bound to a test that exists. Both figures are
+declares **26 scenarios**, each bound to a test that exists. Both figures are
 held by `scripts/readme-numbers.sh`, which re-measures them and refuses a push
 that disagrees, because a number on a README is otherwise a claim with no owner.
 
@@ -514,6 +554,9 @@ them as `SKIP`, never `FAIL`) plus a live backend, so they never affect the
 | `TestAccUnitBudgetResource` | the per-unit budget shape, same loop |
 | `TestAccWardryxPolicyResource` | a policy applies, re-plans empty, and imports |
 | `TestAccWardryxPolicyResource_DeletedOutOfBandIsRecreatedNotReportedClean` | a policy deleted behind Terraform's back is recreated, not reported as clean |
+| `TestAccWardryxPolicyResource_ZeroIsNotAbsent` | a threshold of 0 is stored and decides, an unset one is absent |
+| `TestAccWardryxPolicyResource_EveryFieldRoundTripsAndImports` | every policy field applies, re-plans empty and imports |
+| `TestAccWardryxPolicyResource_AnExistingRuleIsNeverErasedUnseen` | a rule added by hand is in the plan, and create does not replace an existing policy |
 | `TestAccAgentPassportFilesystemModels` | filesystem and model scopes render into the passport |
 | `TestAccAgentPassportResource_Import` | a passport round-trips through import |
 | `TestAccAgentPassportResource_MovingTheOutputPathLeavesNoStaleCopyBehind` | moving `output_path` removes the previous file rather than leaving a second, older passport on disk |

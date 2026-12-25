@@ -62,6 +62,9 @@ jobs:
       - name: the README's own figures are true
         run: ./scripts/readme-numbers.sh
 
+      - name: the named policy mutants are killed
+        run: ./scripts/wardryx-policy-mutants.sh
+
       - name: no pipe ends in a grep that leaves early
         run: ./scripts/no-reader-leaves-a-pipe-early.sh
 
@@ -105,9 +108,19 @@ jobs:
         with:
           repository: TAIPANBOX/tokenfuse
           path: tokenfuse
+      # The wardryx release the pinned policy sample was read from. The gate
+      # and the acceptance tests run against it, so a change on wardryx main
+      # turns no pull request here red.
+      - name: the pinned wardryx release
+        id: wardryx
+        run: |
+          tag="$(sed -n 's|^# Read from TAIPANBOX/wardryx at \(v[0-9][0-9.]*\) .*|\1|p' terraform-provider-taipan/internal/provider/testdata/wardryx-policy-fields.txt)"
+          test -n "$tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: TAIPANBOX/wardryx
+          ref: refs/tags/${{ steps.wardryx.outputs.tag }}
           path: wardryx
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -120,9 +133,28 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: tokenfuse
+      # The provider's policy attributes are held to a pinned list of wardryx's
+      # fields by go test; this holds the list to the wardryx built here.
+      - name: the pinned wardryx policy fields are wardryx's
+        working-directory: terraform-provider-taipan
+        run: ./scripts/wardryx-policy-fields.sh "${{ github.workspace }}/wardryx"
       - name: Run acceptance tests
         working-directory: terraform-provider-taipan
         env:
           TOKENFUSE_REPO_DIR: ${{ github.workspace }}/tokenfuse
           WARDRYX_REPO_DIR: ${{ github.workspace }}/wardryx
         run: ./scripts/testacc-local.sh
+      # A warning and never a failure: it says the next wardryx release will
+      # need the sample refreshed and the provider taught.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        with:
+          repository: TAIPANBOX/wardryx
+          path: wardryx-main
+      - name: wardryx main against the pinned sample (warning only)
+        if: ${{ !cancelled() }}
+        working-directory: terraform-provider-taipan
+        run: |
+          ./scripts/wardryx-policy-fields.sh "${{ github.workspace }}/wardryx-main" \
+            || echo "::warning::wardryx main's policy fields differ from the pinned sample; refresh it at the next wardryx release"

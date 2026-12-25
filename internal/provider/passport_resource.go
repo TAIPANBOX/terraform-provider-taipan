@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
+	"strings"
 
 	"github.com/TAIPANBOX/agent-stack-go/v2/passport"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
@@ -311,6 +313,11 @@ func (r *passportResource) ImportState(ctx context.Context, req resource.ImportS
 		return
 	}
 
+	if dropped := keysNotModelled(raw); len(dropped) > 0 {
+		resp.Diagnostics.AddWarning("taipan_agent_passport does not model every key of this file",
+			fmt.Sprintf("%q holds %s. An update renders the whole file, so it is rewritten without them.", path, strings.Join(dropped, ", ")))
+	}
+
 	data := passportResourceModel{
 		ID:                types.StringValue(p.ID),
 		Owner:             types.StringValue(p.Owner),
@@ -374,6 +381,24 @@ func (r *passportResource) ImportState(ctx context.Context, req resource.ImportS
 	data.JSON = types.StringValue(string(rendered))
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+}
+
+// keysNotModelled names the top-level keys of a passport file that the
+// resource has no attribute for.
+func keysNotModelled(raw []byte) []string {
+	var doc map[string]json.RawMessage
+	if json.Unmarshal(raw, &doc) != nil {
+		return nil
+	}
+	modelled := []string{"schema", "id", "owner", "display_name", "runtime", "parent", "attestation", "labels", "filesystem", "models"}
+	var out []string
+	for key := range doc {
+		if !slices.Contains(modelled, key) {
+			out = append(out, key)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // stringOrNull maps a possibly-empty Go string onto a Terraform String the

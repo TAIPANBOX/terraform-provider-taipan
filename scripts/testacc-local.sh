@@ -84,7 +84,11 @@ echo "--- building and starting Wardryx (port $WARDRYX_PORT) ---"
 (cd "$WARDRYX_REPO_DIR" && make build) > "$LOG_DIR/wardryx-build.log" 2>&1
 (
   cd "$WARDRYX_REPO_DIR"
-  WARDRYX_KEYS="$TEST_KEY:$TEST_ORG:admin" \
+  # A second org makes the test key an org admin, as in a shared wardryx: it
+  # writes its own org, and wardryx stamps that org on what it writes. It then
+  # speaks for no agent in /v1/decide, so the tests ask with a key of the same
+  # org that may speak for any.
+  WARDRYX_KEYS="$TEST_KEY:$TEST_ORG:admin,$TEST_KEY-other:$TEST_ORG-other:admin,$TEST_KEY-gate:$TEST_ORG:cross-org-admin" \
     ./bin/wardryx serve -addr ":$WARDRYX_PORT"
 ) > "$LOG_DIR/wardryx.log" 2>&1 &
 WARDRYX_PID=$!
