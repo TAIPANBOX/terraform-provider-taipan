@@ -1,0 +1,29 @@
+# Wardryx's policy fields: <struct> <json name> <Go type>.
+# Written by scripts/wardryx-policy-fields.sh --write; never edit by hand.
+# Read from TAIPANBOX/wardryx at ca9a704fea307e827817c4c1d2fcfd14307bfe59.
+policy name string
+policy target string
+policy org string
+policy deny_tool []string
+policy allow_tool []string
+policy allow_models []string
+policy allow_domains []string
+policy require_human_above_usd *float64
+policy deny_above_usd *float64
+policy max_steps int
+policy deny_if_unattested bool
+policy require_identity_source []string
+policy deny_if_chain_unproven bool
+policy max_chain_depth int
+policy require_root_principal string
+policy hold_if_signal *SignalRule
+policy deny_if_signal any
+policy when_no_grant NoGrantAction
+policy grant_tool []string
+policy require_preview bool
+signal name string
+signal values []string
+signal min_probability *float64
+signal when_absent string
+dto id string
+dto updated_at string

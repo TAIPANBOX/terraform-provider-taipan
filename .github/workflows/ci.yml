@@ -120,6 +120,11 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: tokenfuse
+      # The provider's policy attributes are held to a pinned list of wardryx's
+      # fields by go test; this holds the list to the wardryx built here.
+      - name: the pinned wardryx policy fields are wardryx's
+        working-directory: terraform-provider-taipan
+        run: ./scripts/wardryx-policy-fields.sh "${{ github.workspace }}/wardryx"
       - name: Run acceptance tests
         working-directory: terraform-provider-taipan
         env:

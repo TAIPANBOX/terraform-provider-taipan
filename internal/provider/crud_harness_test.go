@@ -62,6 +62,11 @@ func planOf(t *testing.T, s schema.Schema, model any) tfsdk.Plan {
 	return tfsdk.Plan{Schema: s, Raw: st.Raw}
 }
 
+// planOfState is the plan that keeps st as it is.
+func planOfState(st tfsdk.State) tfsdk.Plan {
+	return tfsdk.Plan{Schema: st.Schema, Raw: st.Raw}
+}
+
 // decodeState reads st back into model, failing the test on any diagnostic.
 func decodeState(t *testing.T, st tfsdk.State, model any) {
 	t.Helper()

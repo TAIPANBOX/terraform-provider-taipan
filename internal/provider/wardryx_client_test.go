@@ -113,7 +113,9 @@ func TestPutPolicy_OmitsEmptyOptionalFields(t *testing.T) {
 	if err := json.Unmarshal(gotBody, &reqBody); err != nil {
 		t.Fatalf("request body not valid json: %v", err)
 	}
-	for _, field := range []string{"name", "deny_tool", "allow_domains", "require_human_above_usd", "deny_above_usd", "max_steps", "deny_if_unattested"} {
+	for _, field := range []string{"name", "deny_tool", "allow_domains", "require_human_above_usd", "deny_above_usd", "max_steps", "deny_if_unattested",
+		"org", "allow_tool", "allow_models", "require_identity_source", "deny_if_chain_unproven", "max_chain_depth",
+		"require_root_principal", "hold_if_signal", "grant_tool"} {
 		if _, present := reqBody[field]; present {
 			t.Errorf("field %q present in minimal request, want omitted: %s", field, gotBody)
 		}

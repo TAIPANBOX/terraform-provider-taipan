@@ -63,10 +63,9 @@ func TestAccWardryxPolicyResource(t *testing.T) {
 				// server for no reason. Crossing a full second first makes
 				// the assertion actually mean something.
 				PreConfig: func() { time.Sleep(1100 * time.Millisecond) },
-				// Every field that has a Default now goes back to it (deny_tool
-				// grows instead, require_human_above_usd/deny_if_unattested drop
-				// to their zero values) -- proving Update round-trips a field
-				// back to its Default correctly, not just away from it.
+				// deny_tool grows, deny_if_unattested goes back to its Default and
+				// require_human_above_usd becomes an explicit 0, which is a
+				// threshold of its own -- proving Update carries both.
 				Config: testAccWardryxPolicyResourceConfig(id, "agent://taipan-acctest/*", []string{"shell_exec", "http_fetch"}, 0, 50, 20, false),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr("taipan_wardryx_policy.test", "deny_tool.#", "2"),

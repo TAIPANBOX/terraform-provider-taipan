@@ -3,12 +3,12 @@
 page_title: "taipan_wardryx_policy Resource - taipan"
 subcategory: ""
 description: |-
-  Manages one Wardryx admin policy-as-code document (PUT/GET/DELETE /v1/policies/{id}), layered on top of Wardryx's own -policy/WARDRYX_POLICY file-loaded rules, which this resource never touches -- those stay a permanent floor no API write can remove. Requires the provider's wardryx_key to be an admin-role Wardryx bearer key; a non-admin key fails with a 403 diagnostic from the Wardryx API.
+  Manages one Wardryx admin policy-as-code document (PUT/GET/DELETE /v1/policies/{id}), layered on top of Wardryx's own -policy/WARDRYX_POLICY file-loaded rules, which this resource never touches -- those stay a permanent floor no API write can remove. A write replaces the whole stored policy. A policy that already exists is not overwritten on create when the write would remove or change anything it holds (import it), and a stored field this provider version does not know is reported at plan and refused at apply. when_no_grant and require_preview are set in Wardryx's policy file only, so they are not attributes here. Requires the provider's wardryx_key to be an admin-role Wardryx bearer key; a non-admin key fails with a 403 diagnostic from the Wardryx API.
 ---
 
 # taipan_wardryx_policy (Resource)
 
-Manages one Wardryx admin policy-as-code document (PUT/GET/DELETE /v1/policies/{id}), layered on top of Wardryx's own -policy/WARDRYX_POLICY file-loaded rules, which this resource never touches -- those stay a permanent floor no API write can remove. Requires the provider's wardryx_key to be an admin-role Wardryx bearer key; a non-admin key fails with a 403 diagnostic from the Wardryx API.
+Manages one Wardryx admin policy-as-code document (PUT/GET/DELETE /v1/policies/{id}), layered on top of Wardryx's own -policy/WARDRYX_POLICY file-loaded rules, which this resource never touches -- those stay a permanent floor no API write can remove. A write replaces the whole stored policy. A policy that already exists is not overwritten on create when the write would remove or change anything it holds (import it), and a stored field this provider version does not know is reported at plan and refused at apply. when_no_grant and require_preview are set in Wardryx's policy file only, so they are not attributes here. Requires the provider's wardryx_key to be an admin-role Wardryx bearer key; a non-admin key fails with a 403 diagnostic from the Wardryx API.
 
 
 
@@ -23,13 +23,35 @@ Manages one Wardryx admin policy-as-code document (PUT/GET/DELETE /v1/policies/{
 ### Optional
 
 - `allow_domains` (List of String) Network destinations a matched agent's declared tools may reach. Only restricts domains a DecideRequest actually declares; see Wardryx's own README for the exact semantics.
-- `deny_above_usd` (Number) Hard, non-approvable cost ceiling: exceeding it denies outright, and no approval_token -- however validly minted -- can turn that deny into an allow. Zero/unset means no hard ceiling.
+- `allow_models` (List of String) The models the matched agents may use, as ids or globs. Empty or unset means no restriction.
+- `allow_tool` (List of String) The closed list of tools the matched agents may use. Empty or unset means no restriction, not "no tool".
+- `deny_above_usd` (Number) Hard cost ceiling that no approval_token lifts. Unset means no ceiling; 0 denies every priced call.
+- `deny_if_chain_unproven` (Boolean) Denies a request whose delegation chain is present and was not proved.
 - `deny_if_unattested` (Boolean) Denies any request from an agent with no live attestation (attestation method "" or "none").
 - `deny_tool` (List of String) Tool names this policy refuses outright.
-- `max_steps` (Number) Caps how many steps a run may take. Zero/unset means no cap.
-- `name` (String) Human-readable policy name, used in Wardryx's Reason strings and logs. Defaults to target (server-side, in Wardryx's decision engine) when left empty.
-- `require_human_above_usd` (Number) Estimated-cost threshold above which a human must approve the action (a hold, not a hard deny). Zero/unset means no threshold.
+- `grant_tool` (List of String) Tools this policy grants to the matched agents, lifting a when_no_grant floor set in Wardryx's policy file; "*" grants every tool. The target must name one trust domain.
+- `hold_if_signal` (Attributes) Holds a request that carries a matching typed signal. A signal can only hold, never deny. Unset means no rule. (see [below for nested schema](#nestedatt--hold_if_signal))
+- `max_chain_depth` (Number) Caps the entries of a delegation chain. 0 or unset means no policy cap.
+- `max_steps` (Number) Caps how many steps a run may take. 0 or unset means no cap.
+- `name` (String) Human-readable policy name, used in Wardryx's Reason strings and logs. Wardryx uses target when it is empty.
+- `org` (String) The organisation whose decisions this policy governs; empty means every organisation. Leave it unset to keep what is stored. An admin key writes its own org only, and Wardryx stamps that org on a policy written without one; only a cross-org admin key can write an empty or another org.
+- `require_human_above_usd` (Number) Estimated cost above which a human must approve the action (a hold, not a deny). Unset means no threshold; 0 holds every priced call.
+- `require_identity_source` (List of String) Identity sources a request must come with: agent-token, client-key, none. Empty or unset means no requirement.
+- `require_root_principal` (String) Glob the root of the delegation chain must match; a request with no chain is then denied. Empty means no requirement.
 
 ### Read-Only
 
 - `updated_at` (String) RFC 3339 timestamp of this policy's last write, as reported by Wardryx.
+
+<a id="nestedatt--hold_if_signal"></a>
+### Nested Schema for `hold_if_signal`
+
+Required:
+
+- `min_probability` (Number) Lowest probability that holds, from 0 to 1. 0 holds on any probability.
+- `name` (String) The signal this rule reads, e.g. action.risk_class.
+- `values` (List of String) The signal values that hold.
+
+Optional:
+
+- `when_absent` (String) What to do with a tool call that carries no such signal: allow (the default) or hold.

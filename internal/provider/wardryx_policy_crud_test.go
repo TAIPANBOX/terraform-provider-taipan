@@ -36,6 +36,9 @@ func TestWardryxPolicyApplySendsThePlanAndStoresTheServerRecord(t *testing.T) {
 	for _, op := range []string{"Create", "Update"} {
 		t.Run(op, func(t *testing.T) {
 			fb := newFakeBackend(t, func(r *http.Request) (int, string) {
+				if r.Method == http.MethodGet && op == "Create" {
+					return http.StatusNotFound, `{"error":"policy not found"}`
+				}
 				return http.StatusOK, policyServerReply
 			})
 			r := &wardryxPolicyResource{client: newTestWardryxClient(fb.URL)}
@@ -64,10 +67,11 @@ func TestWardryxPolicyApplySendsThePlanAndStoresTheServerRecord(t *testing.T) {
 				st = resp.State
 			}
 
-			if len(fb.requests) != 1 {
-				t.Fatalf("backend saw %d requests, want 1", len(fb.requests))
+			// The stored policy is read before it is replaced.
+			if len(fb.requests) != 2 || fb.requests[0].Method != http.MethodGet {
+				t.Fatalf("backend saw %+v, want a GET and a PUT", fb.requests)
 			}
-			req := fb.requests[0]
+			req := fb.requests[1]
 			if req.Method != http.MethodPut || req.Path != "/v1/policies/acct-policy" {
 				t.Errorf("request = %s %s, want PUT /v1/policies/acct-policy", req.Method, req.Path)
 			}
@@ -79,7 +83,7 @@ func TestWardryxPolicyApplySendsThePlanAndStoresTheServerRecord(t *testing.T) {
 				t.Fatalf("request body: %v", err)
 			}
 			if sent.Target != "agent://finance.local/*" || sent.MaxSteps != 10 || !sent.DenyIfUnattested ||
-				len(sent.DenyTool) != 2 || sent.DenyAboveUSD != 25 {
+				len(sent.DenyTool) != 2 || sent.DenyAboveUSD == nil || *sent.DenyAboveUSD != 25 {
 				t.Errorf("sent document = %+v, want the planned policy", sent)
 			}
 
@@ -100,6 +104,9 @@ func TestWardryxPolicyApplySendsThePlanAndStoresTheServerRecord(t *testing.T) {
 // value, not the planned empty string.
 func TestWardryxPolicyApplyTakesTheServerNameDefault(t *testing.T) {
 	fb := newFakeBackend(t, func(r *http.Request) (int, string) {
+		if r.Method == http.MethodGet {
+			return http.StatusNotFound, `{"error":"policy not found"}`
+		}
 		return http.StatusOK, `{"id":"p1","name":"agent://x/*","target":"agent://x/*","updated_at":"t1"}`
 	})
 	r := &wardryxPolicyResource{client: newTestWardryxClient(fb.URL)}
@@ -107,8 +114,11 @@ func TestWardryxPolicyApplyTakesTheServerNameDefault(t *testing.T) {
 	planned := wardryxPolicyResourceModel{
 		ID: types.StringValue("p1"), Name: types.StringValue(""), Target: types.StringValue("agent://x/*"),
 		DenyTool: emptyStringList, AllowDomains: emptyStringList,
-		RequireHumanAboveUSD: types.Float64Value(0), DenyAboveUSD: types.Float64Value(0),
+		RequireHumanAboveUSD: types.Float64Null(), DenyAboveUSD: types.Float64Null(),
 		MaxSteps: types.Int64Value(0), DenyIfUnattested: types.BoolValue(false), UpdatedAt: types.StringUnknown(),
+		Org: types.StringUnknown(), AllowTool: emptyStringList, AllowModels: emptyStringList,
+		RequireIdentitySource: emptyStringList, DenyIfChainUnproven: types.BoolValue(false),
+		MaxChainDepth: types.Int64Value(0), RequireRootPrincipal: types.StringValue(""), GrantTool: emptyStringList,
 	}
 	resp := resource.CreateResponse{State: nullState(s)}
 	r.Create(context.Background(), resource.CreateRequest{Plan: planOf(t, s, &planned)}, &resp)
@@ -123,8 +133,8 @@ func TestWardryxPolicyApplyTakesTheServerNameDefault(t *testing.T) {
 	if got.DenyTool.IsNull() || len(got.DenyTool.Elements()) != 0 {
 		t.Errorf("deny_tool = %v, want an empty list (never null)", got.DenyTool)
 	}
-	if strings.Contains(fb.requests[0].Body, "deny_tool") {
-		t.Errorf("an empty deny_tool reached the wire: %s", fb.requests[0].Body)
+	if put := fb.requests[1].Body; put != `{"target":"agent://x/*"}` {
+		t.Errorf("a policy with only a target sent more than it: %s", put)
 	}
 }
 
@@ -132,6 +142,9 @@ func TestWardryxPolicyApplyTakesTheServerNameDefault(t *testing.T) {
 // diagnostic with the server's message, and no state is written.
 func TestWardryxPolicyApplyFailureLeavesNoState(t *testing.T) {
 	fb := newFakeBackend(t, func(r *http.Request) (int, string) {
+		if r.Method == http.MethodGet {
+			return http.StatusNotFound, `{"error":"policy not found"}`
+		}
 		return http.StatusForbidden, `{"error":"admin role required"}`
 	})
 	r := &wardryxPolicyResource{client: newTestWardryxClient(fb.URL)}
@@ -295,5 +308,52 @@ func TestWardryxPolicyRejectsUndecodablePlanAndState(t *testing.T) {
 	}
 	if len(fb.requests) != 0 {
 		t.Errorf("Wardryx was called %d times on undecodable input", len(fb.requests))
+	}
+}
+
+// TestWardryxPolicyApplyStopsWhenTheStoredPolicyCannotBeRead: a write whose
+// guard read failed does not go ahead blind.
+func TestWardryxPolicyApplyStopsWhenTheStoredPolicyCannotBeRead(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"server error", http.StatusInternalServerError, `{"error":"db down"}`},
+		{"not json", http.StatusOK, `<html>`},
+		{"not an object", http.StatusOK, `{"hold_if_signal":3}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fb := newFakeBackend(t, func(*http.Request) (int, string) { return tc.status, tc.body })
+			r := &wardryxPolicyResource{client: newTestWardryxClient(fb.URL)}
+			s := resourceSchema(t, r)
+			planned := fullPolicyModel(t)
+			planned.UpdatedAt = types.StringUnknown()
+			resp := resource.UpdateResponse{State: nullState(s)}
+			r.Update(context.Background(), resource.UpdateRequest{Plan: planOf(t, s, &planned)}, &resp)
+			if !resp.Diagnostics.HasError() {
+				t.Fatal("no error")
+			}
+			if len(fb.requests) != 1 || fb.requests[0].Method != http.MethodGet {
+				t.Errorf("backend saw %+v, want the GET alone", fb.requests)
+			}
+		})
+	}
+}
+
+// TestWardryxPolicyCreateOverAnIdenticalShapeGoesAhead: a stored policy that
+// holds nothing the write would remove or change loses nothing by it.
+func TestWardryxPolicyCreateOverAnIdenticalShapeGoesAhead(t *testing.T) {
+	fb := newFakeBackend(t, func(*http.Request) (int, string) {
+		return http.StatusOK, `{"id":"acct-policy","target":"agent://finance.local/*","deny_above_usd":25,"max_steps":10,"deny_tool":["shell_exec","file_write"],"updated_at":"t"}`
+	})
+	r := &wardryxPolicyResource{client: newTestWardryxClient(fb.URL)}
+	s := resourceSchema(t, r)
+	planned := fullPolicyModel(t)
+	planned.UpdatedAt = types.StringUnknown()
+	resp := resource.CreateResponse{State: nullState(s)}
+	r.Create(context.Background(), resource.CreateRequest{Plan: planOf(t, s, &planned)}, &resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("Create: %v", resp.Diagnostics)
 	}
 }

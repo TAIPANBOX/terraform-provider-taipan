@@ -1,11 +1,38 @@
 # Changelog
 
-## Unreleased, since v0.2.0
+## Unreleased, since v0.2.0 (to be tagged 0.3.0)
+
+### Breaking: `taipan_wardryx_policy`
+
+Read this before the first plan after upgrading.
+
+- **A written `0` now takes effect.** `deny_above_usd = 0` and
+  `require_human_above_usd = 0` were accepted and never sent, so Wardryx applied
+  no threshold. They are sent now: `0` denies, or holds, every priced call. The
+  first plan shows them as a change from unset to `0`. Remove the line if you
+  meant "no threshold".
+- **The plan shows rules it never saw.** The resource gained `org`, `allow_tool`,
+  `allow_models`, `require_identity_source`, `deny_if_chain_unproven`,
+  `max_chain_depth`, `require_root_principal`, `hold_if_signal` and `grant_tool`.
+  Because a write replaces the whole policy, earlier versions removed any of
+  these that had been set outside Terraform, without a word. A policy that holds
+  one now shows it as a change to empty: add it to the configuration before you
+  apply, or the apply removes it (this time visibly). A rule an earlier apply
+  already removed does not come back on its own.
+- **`org` is kept when unset**, and shown in state.
+- **The two thresholds are no longer computed.** Unset is null, not `0`.
+  Configuration that reads them as outputs gets null for an unset one.
+- **Creating over an existing policy is refused** when the write would remove or
+  change anything it holds. Use `terraform import`, then plan.
+- **A field this provider does not know** is a warning at plan and an error at
+  apply, instead of being removed by the write.
+
+### Older changes since v0.2.0
 
 Thirty-six commits on `main` after the v0.2.0 tag (2026-09-13, counted 2026-12-19). Nothing here is
 tagged or published yet: the Terraform Registry still serves v0.2.0, and a tag
-waits for the owner (CLAUDE.md, the working loop). No resource schema changed,
-so a configuration written for v0.2.0 plans the same way.
+waits for the owner (CLAUDE.md, the working loop). Apart from the section
+above, no resource schema changed.
 
 ### Fixed
 

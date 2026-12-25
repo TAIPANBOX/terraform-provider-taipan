@@ -281,10 +281,17 @@ resource "taipan_wardryx_policy" "ops_guard" {
 
   deny_tool               = ["shell_exec"]
   allow_domains           = ["good.example.com"]
+  allow_tool              = ["search", "read_file"]
   require_human_above_usd = 500
   deny_above_usd          = 5000
   max_steps               = 40
   deny_if_unattested      = true
+
+  hold_if_signal = {
+    name            = "action.risk_class"
+    values          = ["destructive"]
+    min_probability = 0.8
+  }
 }
 ```
 
@@ -301,18 +308,32 @@ of a false "no changes". **Unlike `taipan_budget`, this Delete is real**:
 Wardryx's policy API has an actual `DELETE /v1/policies/{id}`, so destroying
 this resource removes the rule from Wardryx, not just from Terraform state.
 
-Fields: `id` (the policy id, e.g. `ops-guard`, required, forces replacement --
-Wardryx addresses policies by id, not name, and there is no rename) and
-`target` (the `agent://` glob, required) are the only required attributes.
-`name` / `deny_tool` / `allow_domains` / `require_human_above_usd` /
-`deny_above_usd` / `max_steps` / `deny_if_unattested` are all optional,
-mirroring `policy.Policy`'s fields in the wardryx repo one-for-one; each has
-a matching zero-value default (`""` / `[]` / `0` / `false`), since Wardryx's
-own wire format can't distinguish an explicitly-set zero value from an
-omitted one (`omitempty`) and a mismatched default would otherwise make
-every plan for an unconfigured field fail with "provider produced
-inconsistent result". `updated_at` is computed: the RFC 3339 timestamp of
-this policy's last write, as reported by Wardryx.
+**A write replaces the whole policy**, so every field Wardryx's `PUT` accepts
+is an attribute here: `name`, `org`, `deny_tool`, `allow_tool`, `allow_models`,
+`allow_domains`, `require_human_above_usd`, `deny_above_usd`, `max_steps`,
+`deny_if_unattested`, `require_identity_source`, `deny_if_chain_unproven`,
+`max_chain_depth`, `require_root_principal`, `hold_if_signal` and
+`grant_tool`, besides the required `id` (changing it forces replacement) and
+`target`. `when_no_grant` and `require_preview` are not: Wardryx takes them from
+its policy file only. These need version 0.3.0.
+
+- **The two thresholds tell unset from zero.** Unset is no threshold; `0` holds
+  (`require_human_above_usd`) or denies (`deny_above_usd`) every priced call.
+- Elsewhere the zero value (`""`, `[]`, `0`, `false`) is the default and means
+  "no restriction of this kind", as in Wardryx. An empty `allow_tool` does not
+  mean "no tool".
+- `org` left unset keeps the stored one.
+- **Nothing is removed unseen.** Creating a resource over a policy that already
+  exists is refused when the write would remove or change anything it holds:
+  import it instead. A stored field this provider version does not know is a
+  warning at plan and an error at apply. This check reads before it writes and
+  does not lock: a change made by somebody else between the two is not seen.
+- The list is held to Wardryx by `scripts/wardryx-policy-fields.sh` and
+  `internal/provider/testdata/wardryx-policy-fields.txt`; refresh the sample
+  with `./scripts/wardryx-policy-fields.sh --write <wardryx-dir>`.
+
+`updated_at` is computed: the RFC 3339 timestamp of this policy's last write, as
+reported by Wardryx.
 
 `terraform import taipan_wardryx_policy.<name> <policy_id>` brings an existing
 Wardryx policy under management.
@@ -378,7 +399,7 @@ terraform {
   required_providers {
     taipan = {
       source  = "TAIPANBOX/taipan"
-      version = "~> 0.2"
+      version = "~> 0.3"
     }
   }
 }
@@ -472,7 +493,7 @@ not-found/error-response cases each resource's Read/Delete branch on).
 ### What is covered, and what a coverage figure here does not mean
 
 `go test -race ./...` reaches **at least 92% of statements**, and `features/`
-declares **12 scenarios**, each bound to a test that exists. Both figures are
+declares **18 scenarios**, each bound to a test that exists. Both figures are
 held by `scripts/readme-numbers.sh`, which re-measures them and refuses a push
 that disagrees, because a number on a README is otherwise a claim with no owner.
 
@@ -514,6 +535,9 @@ them as `SKIP`, never `FAIL`) plus a live backend, so they never affect the
 | `TestAccUnitBudgetResource` | the per-unit budget shape, same loop |
 | `TestAccWardryxPolicyResource` | a policy applies, re-plans empty, and imports |
 | `TestAccWardryxPolicyResource_DeletedOutOfBandIsRecreatedNotReportedClean` | a policy deleted behind Terraform's back is recreated, not reported as clean |
+| `TestAccWardryxPolicyResource_ZeroIsNotAbsent` | a threshold of 0 is stored and decides, an unset one is absent |
+| `TestAccWardryxPolicyResource_EveryFieldRoundTripsAndImports` | every policy field applies, re-plans empty and imports |
+| `TestAccWardryxPolicyResource_AnExistingRuleIsNeverErasedUnseen` | a rule added by hand is in the plan, and create does not replace an existing policy |
 | `TestAccAgentPassportFilesystemModels` | filesystem and model scopes render into the passport |
 | `TestAccAgentPassportResource_Import` | a passport round-trips through import |
 | `TestAccAgentPassportResource_MovingTheOutputPathLeavesNoStaleCopyBehind` | moving `output_path` removes the previous file rather than leaving a second, older passport on disk |

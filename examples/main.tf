@@ -2,7 +2,7 @@ terraform {
   required_providers {
     taipan = {
       source  = "TAIPANBOX/taipan"
-      version = "~> 0.1"
+      version = "~> 0.3"
     }
   }
 }
@@ -96,6 +96,17 @@ resource "taipan_wardryx_policy" "ops_guard" {
   target = "agent://acme-bank.example/ops/*"
 
   deny_tool          = ["shell_exec"]
+  allow_tool         = ["search", "read_file"]
   max_steps          = 40
   deny_if_unattested = true
+
+  # Unset means no threshold. 0 would hold or deny every priced call.
+  require_human_above_usd = 5
+  deny_above_usd          = 50
+
+  hold_if_signal = {
+    name            = "action.risk_class"
+    values          = ["destructive"]
+    min_probability = 0.8
+  }
 }

@@ -2,9 +2,13 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
+	"slices"
+	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -12,7 +16,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/float64default"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64default"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/listdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
@@ -28,11 +31,10 @@ var (
 	_ resource.ResourceWithImportState = &wardryxPolicyResource{}
 )
 
-// emptyStringList is deny_tool/allow_domains's Computed Default, and what
-// recordToModel returns for either field when Wardryx's response omits it
-// (an empty list, not null) -- these must always agree, or Terraform sees
-// a plan/apply mismatch. See Schema's own comment for why an empty/zero
-// value needs an explicit Default at all.
+// emptyStringList is every list attribute's Computed Default, and what
+// recordToModel returns when Wardryx's response omits the list (an empty list,
+// not null) -- these must always agree, or Terraform sees a plan/apply
+// mismatch. See Schema's own comment for why.
 var emptyStringList = types.ListValueMust(types.StringType, []attr.Value{})
 
 // wardryxPolicyResource implements taipan_wardryx_policy: one Wardryx
@@ -57,16 +59,57 @@ func NewWardryxPolicyResource() resource.Resource {
 // wardryxPolicyResourceModel maps taipan_wardryx_policy's schema to/from
 // Terraform state.
 type wardryxPolicyResourceModel struct {
-	ID                   types.String  `tfsdk:"id"`
-	Name                 types.String  `tfsdk:"name"`
-	Target               types.String  `tfsdk:"target"`
-	DenyTool             types.List    `tfsdk:"deny_tool"`
-	AllowDomains         types.List    `tfsdk:"allow_domains"`
-	RequireHumanAboveUSD types.Float64 `tfsdk:"require_human_above_usd"`
-	DenyAboveUSD         types.Float64 `tfsdk:"deny_above_usd"`
-	MaxSteps             types.Int64   `tfsdk:"max_steps"`
-	DenyIfUnattested     types.Bool    `tfsdk:"deny_if_unattested"`
-	UpdatedAt            types.String  `tfsdk:"updated_at"`
+	ID                    types.String     `tfsdk:"id"`
+	Name                  types.String     `tfsdk:"name"`
+	Target                types.String     `tfsdk:"target"`
+	Org                   types.String     `tfsdk:"org"`
+	DenyTool              types.List       `tfsdk:"deny_tool"`
+	AllowTool             types.List       `tfsdk:"allow_tool"`
+	AllowModels           types.List       `tfsdk:"allow_models"`
+	AllowDomains          types.List       `tfsdk:"allow_domains"`
+	RequireHumanAboveUSD  types.Float64    `tfsdk:"require_human_above_usd"`
+	DenyAboveUSD          types.Float64    `tfsdk:"deny_above_usd"`
+	MaxSteps              types.Int64      `tfsdk:"max_steps"`
+	DenyIfUnattested      types.Bool       `tfsdk:"deny_if_unattested"`
+	RequireIdentitySource types.List       `tfsdk:"require_identity_source"`
+	DenyIfChainUnproven   types.Bool       `tfsdk:"deny_if_chain_unproven"`
+	MaxChainDepth         types.Int64      `tfsdk:"max_chain_depth"`
+	RequireRootPrincipal  types.String     `tfsdk:"require_root_principal"`
+	HoldIfSignal          *signalRuleModel `tfsdk:"hold_if_signal"`
+	GrantTool             types.List       `tfsdk:"grant_tool"`
+	UpdatedAt             types.String     `tfsdk:"updated_at"`
+}
+
+// signalRuleModel is the hold_if_signal attribute; nil is null.
+type signalRuleModel struct {
+	Name           types.String  `tfsdk:"name"`
+	Values         types.List    `tfsdk:"values"`
+	MinProbability types.Float64 `tfsdk:"min_probability"`
+	WhenAbsent     types.String  `tfsdk:"when_absent"`
+}
+
+// optionalList, optionalString, optionalInt and optionalBool are the fields
+// whose zero value means "no constraint" in Wardryx, the same as absent.
+func optionalList(description string) schema.ListAttribute {
+	return schema.ListAttribute{
+		ElementType: types.StringType,
+		Optional:    true,
+		Computed:    true,
+		Default:     listdefault.StaticValue(emptyStringList),
+		Description: description,
+	}
+}
+
+func optionalString(description string) schema.StringAttribute {
+	return schema.StringAttribute{Optional: true, Computed: true, Default: stringdefault.StaticString(""), Description: description}
+}
+
+func optionalInt(description string) schema.Int64Attribute {
+	return schema.Int64Attribute{Optional: true, Computed: true, Default: int64default.StaticInt64(0), Description: description}
+}
+
+func optionalBool(description string) schema.BoolAttribute {
+	return schema.BoolAttribute{Optional: true, Computed: true, Default: booldefault.StaticBool(false), Description: description}
 }
 
 func (r *wardryxPolicyResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -76,6 +119,8 @@ func (r *wardryxPolicyResource) Metadata(_ context.Context, req resource.Metadat
 func (r *wardryxPolicyResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		Description: "Manages one Wardryx admin policy-as-code document (PUT/GET/DELETE /v1/policies/{id}), layered on top of Wardryx's own -policy/WARDRYX_POLICY file-loaded rules, which this resource never touches -- those stay a permanent floor no API write can remove. " +
+			"A write replaces the whole stored policy. A policy that already exists is not overwritten on create when the write would remove or change anything it holds (import it), and a stored field this provider version does not know is reported at plan and refused at apply. " +
+			"when_no_grant and require_preview are set in Wardryx's policy file only, so they are not attributes here. " +
 			"Requires the provider's wardryx_key to be an admin-role Wardryx bearer key; a non-admin key fails with a 403 diagnostic from the Wardryx API.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
@@ -85,69 +130,60 @@ func (r *wardryxPolicyResource) Schema(_ context.Context, _ resource.SchemaReque
 					stringplanmodifier.RequiresReplace(),
 				},
 			},
-			// The Optional fields below all also set Computed + a matching
-			// Default (the zero value each one already means "no
-			// constraint" as -- see each field's own doc comment in
-			// wardryx's internal/policy/policy.go). This isn't cosmetic:
-			// wardryx's own wire encoding uses `omitempty`, so an
-			// explicitly-set zero value (empty string/list, 0, false) is
-			// indistinguishable on the wire from an omitted one, and
-			// Wardryx's response therefore always round-trips a genuinely
-			// unset attribute back as its zero value, never as a
-			// preserved "was never configured" signal. Without a matching
-			// Default, Terraform would plan a null value for an omitted
-			// attribute but see a concrete zero value after apply, and
-			// fail with "provider produced inconsistent result" --
-			// confirmed against a real Wardryx server while building this
-			// resource (see the repo's commit history).
-			"name": schema.StringAttribute{
-				Optional:    true,
-				Computed:    true,
-				Default:     stringdefault.StaticString(""),
-				Description: "Human-readable policy name, used in Wardryx's Reason strings and logs. Defaults to target (server-side, in Wardryx's decision engine) when left empty.",
-			},
+			// Wardryx's PUT replaces the whole policy, so every field it
+			// accepts is an attribute here. Most also set Computed and a
+			// Default equal to their zero value, which in wardryx means "no
+			// constraint", the same as absent: the response omits it either
+			// way, and without the Default Terraform would plan null and read
+			// a zero. The two thresholds and hold_if_signal are Optional only,
+			// because there null and zero are different rules.
+			"name": optionalString("Human-readable policy name, used in Wardryx's Reason strings and logs. Wardryx uses target when it is empty."),
 			"target": schema.StringAttribute{
 				Required:    true,
 				Description: "The agent:// glob this policy applies to (\"*\" matches any run of characters including \"/\"; \"?\" matches exactly one character).",
 			},
-			"deny_tool": schema.ListAttribute{
-				ElementType: types.StringType,
-				Optional:    true,
-				Computed:    true,
-				Default:     listdefault.StaticValue(emptyStringList),
-				Description: "Tool names this policy refuses outright.",
+			"org": schema.StringAttribute{
+				Optional:      true,
+				Computed:      true,
+				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+				Description: "The organisation whose decisions this policy governs; empty means every organisation. Leave it unset to keep what is stored. " +
+					"An admin key writes its own org only, and Wardryx stamps that org on a policy written without one; only a cross-org admin key can write an empty or another org.",
 			},
-			"allow_domains": schema.ListAttribute{
-				ElementType: types.StringType,
-				Optional:    true,
-				Computed:    true,
-				Default:     listdefault.StaticValue(emptyStringList),
-				Description: "Network destinations a matched agent's declared tools may reach. Only restricts domains a DecideRequest actually declares; see Wardryx's own README for the exact semantics.",
-			},
+			"deny_tool":     optionalList("Tool names this policy refuses outright."),
+			"allow_tool":    optionalList("The closed list of tools the matched agents may use. Empty or unset means no restriction, not \"no tool\"."),
+			"allow_models":  optionalList("The models the matched agents may use, as ids or globs. Empty or unset means no restriction."),
+			"allow_domains": optionalList("Network destinations a matched agent's declared tools may reach. Only restricts domains a DecideRequest actually declares; see Wardryx's own README for the exact semantics."),
 			"require_human_above_usd": schema.Float64Attribute{
 				Optional:    true,
-				Computed:    true,
-				Default:     float64default.StaticFloat64(0),
-				Description: "Estimated-cost threshold above which a human must approve the action (a hold, not a hard deny). Zero/unset means no threshold.",
+				Description: "Estimated cost above which a human must approve the action (a hold, not a deny). Unset means no threshold; 0 holds every priced call.",
 			},
 			"deny_above_usd": schema.Float64Attribute{
 				Optional:    true,
-				Computed:    true,
-				Default:     float64default.StaticFloat64(0),
-				Description: "Hard, non-approvable cost ceiling: exceeding it denies outright, and no approval_token -- however validly minted -- can turn that deny into an allow. Zero/unset means no hard ceiling.",
+				Description: "Hard cost ceiling that no approval_token lifts. Unset means no ceiling; 0 denies every priced call.",
 			},
-			"max_steps": schema.Int64Attribute{
+			"max_steps":               optionalInt("Caps how many steps a run may take. 0 or unset means no cap."),
+			"deny_if_unattested":      optionalBool("Denies any request from an agent with no live attestation (attestation method \"\" or \"none\")."),
+			"require_identity_source": optionalList("Identity sources a request must come with: agent-token, client-key, none. Empty or unset means no requirement."),
+			"deny_if_chain_unproven":  optionalBool("Denies a request whose delegation chain is present and was not proved."),
+			"max_chain_depth":         optionalInt("Caps the entries of a delegation chain. 0 or unset means no policy cap."),
+			"require_root_principal":  optionalString("Glob the root of the delegation chain must match; a request with no chain is then denied. Empty means no requirement."),
+			"hold_if_signal": schema.SingleNestedAttribute{
 				Optional:    true,
-				Computed:    true,
-				Default:     int64default.StaticInt64(0),
-				Description: "Caps how many steps a run may take. Zero/unset means no cap.",
+				Description: "Holds a request that carries a matching typed signal. A signal can only hold, never deny. Unset means no rule.",
+				Attributes: map[string]schema.Attribute{
+					"name":   schema.StringAttribute{Required: true, Description: "The signal this rule reads, e.g. action.risk_class."},
+					"values": schema.ListAttribute{ElementType: types.StringType, Required: true, Description: "The signal values that hold."},
+					"min_probability": schema.Float64Attribute{
+						Required:    true,
+						Description: "Lowest probability that holds, from 0 to 1. 0 holds on any probability.",
+					},
+					"when_absent": schema.StringAttribute{
+						Optional:    true,
+						Description: "What to do with a tool call that carries no such signal: allow (the default) or hold.",
+					},
+				},
 			},
-			"deny_if_unattested": schema.BoolAttribute{
-				Optional:    true,
-				Computed:    true,
-				Default:     booldefault.StaticBool(false),
-				Description: "Denies any request from an agent with no live attestation (attestation method \"\" or \"none\").",
-			},
+			"grant_tool": optionalList("Tools this policy grants to the matched agents, lifting a when_no_grant floor set in Wardryx's policy file; \"*\" grants every tool. The target must name one trust domain."),
 			"updated_at": schema.StringAttribute{
 				Computed:    true,
 				Description: "RFC 3339 timestamp of this policy's last write, as reported by Wardryx.",
@@ -179,18 +215,18 @@ func (r *wardryxPolicyResource) Configure(_ context.Context, req resource.Config
 }
 
 func (r *wardryxPolicyResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
-	r.applyPolicy(ctx, req.Plan, &resp.State, &resp.Diagnostics)
+	r.applyPolicy(ctx, req.Plan, &resp.State, &resp.Diagnostics, true)
 }
 
 func (r *wardryxPolicyResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	r.applyPolicy(ctx, req.Plan, &resp.State, &resp.Diagnostics)
+	r.applyPolicy(ctx, req.Plan, &resp.State, &resp.Diagnostics, false)
 }
 
 // applyPolicy backs both Create and Update: Wardryx's PUT /v1/policies/{id}
 // is upsert (create-or-replace), so both operations converge on the same
 // build-document-then-PUT-then-store-response logic, mirroring
 // budgetResource.applyBudget.
-func (r *wardryxPolicyResource) applyPolicy(ctx context.Context, plan tfsdk.Plan, state *tfsdk.State, diags *diag.Diagnostics) {
+func (r *wardryxPolicyResource) applyPolicy(ctx context.Context, plan tfsdk.Plan, state *tfsdk.State, diags *diag.Diagnostics, create bool) {
 	var data wardryxPolicyResourceModel
 	diags.Append(plan.Get(ctx, &data)...)
 	if diags.HasError() {
@@ -200,6 +236,10 @@ func (r *wardryxPolicyResource) applyPolicy(ctx context.Context, plan tfsdk.Plan
 	doc, d := modelToDocument(ctx, data)
 	diags.Append(d...)
 	if diags.HasError() {
+		return
+	}
+
+	if !r.safeToReplace(ctx, data.ID.ValueString(), doc, create, diags) {
 		return
 	}
 
@@ -223,6 +263,54 @@ func (r *wardryxPolicyResource) applyPolicy(ctx context.Context, plan tfsdk.Plan
 	diags.Append(state.Set(ctx, &newData)...)
 }
 
+// safeToReplace reads the stored policy before a PUT replaces it. It refuses a
+// write that would remove something nobody was shown: on any write, a field this
+// provider does not know; on create, which no refresh preceded, any stored field
+// the new document leaves out or sets differently, since the plan showed neither.
+// It only refuses, it never merges. It does not
+// lock: a write by somebody else between this GET and the PUT is not seen.
+func (r *wardryxPolicyResource) safeToReplace(ctx context.Context, id string, doc WardryxPolicyDocument, create bool, diags *diag.Diagnostics) bool {
+	stored, err := r.client.GetPolicy(ctx, id)
+	if err != nil {
+		var apiErr *APIError
+		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
+			return true
+		}
+		diags.AddError("Error setting taipan_wardryx_policy", "reading the stored policy before replacing it: "+err.Error())
+		return false
+	}
+	if len(stored.Unknown) > 0 {
+		diags.AddError("taipan_wardryx_policy would erase fields it does not know",
+			fmt.Sprintf("Wardryx's policy %q holds %s, which this provider version does not manage. A write replaces the whole policy, so nothing was written. Upgrade the provider, or manage this policy outside Terraform.", id, strings.Join(stored.Unknown, ", ")))
+		return false
+	}
+	if !create {
+		return true
+	}
+	body, err := json.Marshal(doc)
+	var sent map[string]any
+	if err == nil {
+		err = json.Unmarshal(body, &sent)
+	}
+	if err != nil {
+		diags.AddError("Error setting taipan_wardryx_policy", "encode policy document: "+err.Error())
+		return false
+	}
+	var lost []string
+	for name, value := range stored.Stored {
+		if name != "id" && name != "updated_at" && !reflect.DeepEqual(value, sent[name]) {
+			lost = append(lost, name)
+		}
+	}
+	slices.Sort(lost)
+	if len(lost) > 0 {
+		diags.AddError("taipan_wardryx_policy already exists",
+			fmt.Sprintf("Wardryx's policy %q already exists and holds %s, which this configuration leaves out or sets differently. Creating over it would change them unseen, so nothing was written. Run `terraform import` for this id, then plan and review.", id, strings.Join(lost, ", ")))
+		return false
+	}
+	return true
+}
+
 func (r *wardryxPolicyResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
 	var data wardryxPolicyResourceModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &data)...)
@@ -244,6 +332,11 @@ func (r *wardryxPolicyResource) Read(ctx context.Context, req resource.ReadReque
 		}
 		resp.Diagnostics.AddError("Error reading taipan_wardryx_policy", err.Error())
 		return
+	}
+
+	if len(result.Unknown) > 0 {
+		resp.Diagnostics.AddWarning("Wardryx holds policy fields this provider does not know",
+			fmt.Sprintf("Policy %q holds %s. The plan cannot show them, and an apply that changes this policy is refused. Upgrade the provider.", result.ID, strings.Join(result.Unknown, ", ")))
 	}
 
 	newData, d := recordToModel(ctx, *result)
@@ -280,65 +373,90 @@ func (r *wardryxPolicyResource) ImportState(ctx context.Context, req resource.Im
 }
 
 // modelToDocument converts Terraform state/plan into the wire document
-// PutPolicy sends. Mirrors passport_resource.go's Labels handling for the
-// same reason: a Terraform List must be read out via ElementsAs, not cast
-// directly to []string.
+// PutPolicy sends. A null threshold stays nil and is not sent; a zero is sent.
 func modelToDocument(ctx context.Context, data wardryxPolicyResourceModel) (WardryxPolicyDocument, diag.Diagnostics) {
 	var diags diag.Diagnostics
 	doc := WardryxPolicyDocument{
 		Name:                 data.Name.ValueString(),
 		Target:               data.Target.ValueString(),
-		RequireHumanAboveUSD: data.RequireHumanAboveUSD.ValueFloat64(),
-		DenyAboveUSD:         data.DenyAboveUSD.ValueFloat64(),
+		Org:                  data.Org.ValueString(),
+		RequireHumanAboveUSD: data.RequireHumanAboveUSD.ValueFloat64Pointer(),
+		DenyAboveUSD:         data.DenyAboveUSD.ValueFloat64Pointer(),
 		MaxSteps:             data.MaxSteps.ValueInt64(),
 		DenyIfUnattested:     data.DenyIfUnattested.ValueBool(),
+		DenyIfChainUnproven:  data.DenyIfChainUnproven.ValueBool(),
+		MaxChainDepth:        data.MaxChainDepth.ValueInt64(),
+		RequireRootPrincipal: data.RequireRootPrincipal.ValueString(),
 	}
 
-	if !data.DenyTool.IsNull() && !data.DenyTool.IsUnknown() {
-		d := data.DenyTool.ElementsAs(ctx, &doc.DenyTool, false)
-		diags.Append(d...)
+	list := func(l types.List, into *[]string) {
+		if !l.IsNull() && !l.IsUnknown() {
+			diags.Append(l.ElementsAs(ctx, into, false)...)
+		}
 	}
-	if !data.AllowDomains.IsNull() && !data.AllowDomains.IsUnknown() {
-		d := data.AllowDomains.ElementsAs(ctx, &doc.AllowDomains, false)
-		diags.Append(d...)
+	list(data.DenyTool, &doc.DenyTool)
+	list(data.AllowTool, &doc.AllowTool)
+	list(data.AllowModels, &doc.AllowModels)
+	list(data.AllowDomains, &doc.AllowDomains)
+	list(data.RequireIdentitySource, &doc.RequireIdentitySource)
+	list(data.GrantTool, &doc.GrantTool)
+
+	if h := data.HoldIfSignal; h != nil {
+		doc.HoldIfSignal = &WardryxSignalRule{
+			Name:           h.Name.ValueString(),
+			Values:         []string{},
+			MinProbability: h.MinProbability.ValueFloat64Pointer(),
+			WhenAbsent:     h.WhenAbsent.ValueStringPointer(),
+		}
+		list(h.Values, &doc.HoldIfSignal.Values)
 	}
 	return doc, diags
 }
 
 // recordToModel converts a WardryxPolicyRecord (PutPolicy/GetPolicy's
-// response) into Terraform state. Every optional field resolves to a
-// concrete value here -- never null -- matching each one's Computed
-// Default in Schema: an omitted-on-the-wire field (Wardryx's own
-// `omitempty`) decodes as its Go zero value, which is exactly each
-// schema Default too, so state always agrees with what planning already
-// resolved a genuinely-unset attribute to.
+// response) into Terraform state. A field with a Computed Default resolves to
+// that zero value when Wardryx omits it; a threshold or hold_if_signal that
+// Wardryx does not hold stays null.
 func recordToModel(ctx context.Context, rec WardryxPolicyRecord) (wardryxPolicyResourceModel, diag.Diagnostics) {
 	var diags diag.Diagnostics
-	data := wardryxPolicyResourceModel{
-		ID:                   types.StringValue(rec.ID),
-		Name:                 types.StringValue(rec.Name),
-		Target:               types.StringValue(rec.Target),
-		RequireHumanAboveUSD: types.Float64Value(rec.RequireHumanAboveUSD),
-		DenyAboveUSD:         types.Float64Value(rec.DenyAboveUSD),
-		MaxSteps:             types.Int64Value(rec.MaxSteps),
-		DenyIfUnattested:     types.BoolValue(rec.DenyIfUnattested),
-		UpdatedAt:            types.StringValue(rec.UpdatedAt),
+	list := func(ss []string) types.List {
+		l, d := stringListOrEmpty(ctx, ss)
+		diags.Append(d...)
+		return l
 	}
-
-	denyTool, d := stringListOrEmpty(ctx, rec.DenyTool)
-	diags.Append(d...)
-	data.DenyTool = denyTool
-
-	allowDomains, d := stringListOrEmpty(ctx, rec.AllowDomains)
-	diags.Append(d...)
-	data.AllowDomains = allowDomains
-
+	data := wardryxPolicyResourceModel{
+		ID:                    types.StringValue(rec.ID),
+		Name:                  types.StringValue(rec.Name),
+		Target:                types.StringValue(rec.Target),
+		Org:                   types.StringValue(rec.Org),
+		DenyTool:              list(rec.DenyTool),
+		AllowTool:             list(rec.AllowTool),
+		AllowModels:           list(rec.AllowModels),
+		AllowDomains:          list(rec.AllowDomains),
+		RequireHumanAboveUSD:  types.Float64PointerValue(rec.RequireHumanAboveUSD),
+		DenyAboveUSD:          types.Float64PointerValue(rec.DenyAboveUSD),
+		MaxSteps:              types.Int64Value(rec.MaxSteps),
+		DenyIfUnattested:      types.BoolValue(rec.DenyIfUnattested),
+		RequireIdentitySource: list(rec.RequireIdentitySource),
+		DenyIfChainUnproven:   types.BoolValue(rec.DenyIfChainUnproven),
+		MaxChainDepth:         types.Int64Value(rec.MaxChainDepth),
+		RequireRootPrincipal:  types.StringValue(rec.RequireRootPrincipal),
+		GrantTool:             list(rec.GrantTool),
+		UpdatedAt:             types.StringValue(rec.UpdatedAt),
+	}
+	if h := rec.HoldIfSignal; h != nil {
+		data.HoldIfSignal = &signalRuleModel{
+			Name:           types.StringValue(h.Name),
+			Values:         list(h.Values),
+			MinProbability: types.Float64PointerValue(h.MinProbability),
+			WhenAbsent:     types.StringPointerValue(h.WhenAbsent),
+		}
+	}
 	return data, diags
 }
 
-// stringListOrEmpty mirrors recordToModel's "always concrete" rule for the
-// two List attributes: emptyStringList, not a null List, so it matches
-// deny_tool/allow_domains's own Computed Default.
+// stringListOrEmpty mirrors the lists' own Computed Default: emptyStringList,
+// not a null List.
 func stringListOrEmpty(ctx context.Context, ss []string) (types.List, diag.Diagnostics) {
 	if len(ss) == 0 {
 		return emptyStringList, nil

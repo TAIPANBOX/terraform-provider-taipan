@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"reflect"
+	"slices"
+	"strings"
 )
 
 // WardryxClient is a minimal HTTP client for Wardryx's admin policy-as-code
@@ -29,18 +32,43 @@ type WardryxClient struct {
 }
 
 // WardryxPolicyDocument is one policy body, sent as the PUT /v1/policies/{id}
-// request and decoded from its (and GET's) response. Mirrors wardryx's
-// policy.Policy JSON tags exactly -- see wardryx/internal/policy/policy.go
-// -- so a field added there only needs adding here to reach the wire.
+// request and decoded from its (and GET's) response. PUT replaces the whole
+// stored policy, so a field wardryx has and this type does not is a field a
+// write removes: testdata/wardryx-policy-fields.txt pins wardryx's list and
+// TestWardryxPolicySchemaMatchesThePinnedFields holds the schema to it.
+//
+// The two thresholds are pointers because wardryx's are: absent means "no
+// threshold" and zero means "every priced call". Every other field's zero
+// value means "no constraint of that kind" in wardryx, the same as absent, so
+// omitempty loses nothing there.
 type WardryxPolicyDocument struct {
-	Name                 string   `json:"name,omitempty"`
-	Target               string   `json:"target"`
-	DenyTool             []string `json:"deny_tool,omitempty"`
-	AllowDomains         []string `json:"allow_domains,omitempty"`
-	RequireHumanAboveUSD float64  `json:"require_human_above_usd,omitempty"`
-	DenyAboveUSD         float64  `json:"deny_above_usd,omitempty"`
-	MaxSteps             int64    `json:"max_steps,omitempty"`
-	DenyIfUnattested     bool     `json:"deny_if_unattested,omitempty"`
+	Name                  string             `json:"name,omitempty"`
+	Target                string             `json:"target"`
+	Org                   string             `json:"org,omitempty"`
+	DenyTool              []string           `json:"deny_tool,omitempty"`
+	AllowTool             []string           `json:"allow_tool,omitempty"`
+	AllowModels           []string           `json:"allow_models,omitempty"`
+	AllowDomains          []string           `json:"allow_domains,omitempty"`
+	RequireHumanAboveUSD  *float64           `json:"require_human_above_usd,omitempty"`
+	DenyAboveUSD          *float64           `json:"deny_above_usd,omitempty"`
+	MaxSteps              int64              `json:"max_steps,omitempty"`
+	DenyIfUnattested      bool               `json:"deny_if_unattested,omitempty"`
+	RequireIdentitySource []string           `json:"require_identity_source,omitempty"`
+	DenyIfChainUnproven   bool               `json:"deny_if_chain_unproven,omitempty"`
+	MaxChainDepth         int64              `json:"max_chain_depth,omitempty"`
+	RequireRootPrincipal  string             `json:"require_root_principal,omitempty"`
+	HoldIfSignal          *WardryxSignalRule `json:"hold_if_signal,omitempty"`
+	GrantTool             []string           `json:"grant_tool,omitempty"`
+}
+
+// WardryxSignalRule is hold_if_signal. A threshold of zero is sent, and
+// when_absent is a pointer so that a written "" reaches wardryx, which refuses
+// it, instead of turning into the default on the way.
+type WardryxSignalRule struct {
+	Name           string   `json:"name"`
+	Values         []string `json:"values"`
+	MinProbability *float64 `json:"min_probability"`
+	WhenAbsent     *string  `json:"when_absent,omitempty"`
 }
 
 // WardryxPolicyRecord is PUT/GET /v1/policies/{id}'s response shape:
@@ -51,6 +79,59 @@ type WardryxPolicyRecord struct {
 	ID string `json:"id"`
 	WardryxPolicyDocument
 	UpdatedAt string `json:"updated_at,omitempty"`
+
+	// Stored is every field the response held, as decoded JSON, and Unknown
+	// names those this provider has no attribute for; a nested one reads
+	// "hold_if_signal.x".
+	Stored  map[string]any `json:"-"`
+	Unknown []string       `json:"-"`
+}
+
+// jsonFieldNames is the set of names t's fields carry on the wire.
+func jsonFieldNames(t reflect.Type) map[string]bool {
+	out := map[string]bool{}
+	for i := 0; i < t.NumField(); i++ {
+		f := t.Field(i)
+		if f.Anonymous {
+			for name := range jsonFieldNames(f.Type) {
+				out[name] = true
+			}
+			continue
+		}
+		if name, _, _ := strings.Cut(f.Tag.Get("json"), ","); name != "-" {
+			out[name] = true
+		}
+	}
+	return out
+}
+
+// decodePolicyRecord decodes a policy response and notes which fields it held,
+// so a field a newer wardryx added is named instead of dropped.
+func decodePolicyRecord(body []byte) (*WardryxPolicyRecord, error) {
+	var rec WardryxPolicyRecord
+	if err := json.Unmarshal(body, &rec); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(body, &rec.Stored); err != nil {
+		return nil, err
+	}
+	known := jsonFieldNames(reflect.TypeOf(rec))
+	for name := range rec.Stored {
+		if !known[name] {
+			rec.Unknown = append(rec.Unknown, name)
+		}
+	}
+	// The typed decode above has already refused a hold_if_signal that is not
+	// an object.
+	hold, _ := rec.Stored["hold_if_signal"].(map[string]any)
+	known = jsonFieldNames(reflect.TypeOf(WardryxSignalRule{}))
+	for name := range hold {
+		if !known[name] {
+			rec.Unknown = append(rec.Unknown, "hold_if_signal."+name)
+		}
+	}
+	slices.Sort(rec.Unknown)
+	return &rec, nil
 }
 
 // PutPolicy creates or replaces the policy stored under id via
@@ -78,11 +159,11 @@ func (c *WardryxClient) PutPolicy(ctx context.Context, id string, doc WardryxPol
 		return nil, &APIError{StatusCode: status, Body: string(respBody)}
 	}
 
-	var result WardryxPolicyRecord
-	if err := json.Unmarshal(respBody, &result); err != nil {
+	result, err := decodePolicyRecord(respBody)
+	if err != nil {
 		return nil, fmt.Errorf("decode put policy response: %w", err)
 	}
-	return &result, nil
+	return result, nil
 }
 
 // GetPolicy reads the policy stored under id via GET /v1/policies/{id}.
@@ -105,11 +186,11 @@ func (c *WardryxClient) GetPolicy(ctx context.Context, id string) (*WardryxPolic
 		return nil, &APIError{StatusCode: status, Body: string(respBody)}
 	}
 
-	var result WardryxPolicyRecord
-	if err := json.Unmarshal(respBody, &result); err != nil {
+	result, err := decodePolicyRecord(respBody)
+	if err != nil {
 		return nil, fmt.Errorf("decode get policy response: %w", err)
 	}
-	return &result, nil
+	return result, nil
 }
 
 // DeletePolicy removes the policy stored under id via DELETE
