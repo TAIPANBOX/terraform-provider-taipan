@@ -64,6 +64,7 @@ go build ./...
 ./scripts/readme-numbers.sh        # invariant 10
 ./scripts/no-reader-leaves-a-pipe-early.sh  # invariant 12
 ./scripts/wardryx-policy-fields.sh ../wardryx  # invariant 13
+./scripts/wardryx-policy-mutants.sh            # invariant 13
 ./scripts/gates-have-teeth.sh   # invariant 8; needs a clean tree
 ```
 
@@ -240,7 +241,8 @@ an absent invariant.
     *(gate: `scripts/wardryx-policy-fields.sh` holds the pinned sample to
     wardryx's source, in the acceptance job; test:
     `TestWardryxPolicySchemaMatchesThePinnedFields` holds the schema to the
-    sample; teeth cases for both in `gates-have-teeth.sh`)* Not held: the
+    sample; `scripts/wardryx-policy-mutants.sh`, twelve named mutants, in CI;
+    teeth cases for all three in `gates-have-teeth.sh`)* Not held: the
     write check reads and then writes, so a concurrent change between the two
     is not seen.
 

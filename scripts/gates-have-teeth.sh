@@ -486,6 +486,13 @@ run_case "policy schema: an empty sample" fail "$SCHEMA_GATE" \
 	"$(py 'open("internal/provider/testdata/wardryx-policy-fields.txt", "w").write("# empty\n")')" \
 	"lists no field"
 
+run_case "policy mutants: the killing test stops asserting" fail 'MUTANTS=M2 ./scripts/wardryx-policy-mutants.sh' \
+	"$(py 'edit("internal/provider/wardryx_policy_fields_test.go", "if !v.IsNull() {", "if !v.IsNull() && v.IsUnknown() {")')" \
+	"SURVIVED M2"
+run_case "policy mutants: an anchor that has gone" fail 'MUTANTS=M7 ./scripts/wardryx-policy-mutants.sh' \
+	"$(py 'edit("internal/provider/wardryx_policy_resource.go", "if len(result.Unknown) > 0 {", "if 0 < len(result.Unknown) {")')" \
+	"STALE"
+
 echo
 if [ -n "$(git status --porcelain)" ]; then
 	printf 'FAIL: this script left the tree dirty, so it cannot be trusted about anything above\n'

@@ -62,6 +62,9 @@ jobs:
       - name: the README's own figures are true
         run: ./scripts/readme-numbers.sh
 
+      - name: the named policy mutants are killed
+        run: ./scripts/wardryx-policy-mutants.sh
+
       - name: no pipe ends in a grep that leaves early
         run: ./scripts/no-reader-leaves-a-pipe-early.sh
 
